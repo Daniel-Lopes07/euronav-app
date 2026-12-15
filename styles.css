@@ -121,3 +121,15 @@ details > summary { cursor: pointer; font-weight: 600; }
   .topo h1 { font-size: 16px; }
   .marca span { display: none; }
 }
+
+/* gerenciador de atividades */
+.tab.ger td { vertical-align: middle; }
+.tab.ger input, .tab.ger select { font-size: 13px; padding: 5px 6px; }
+.tab.ger input[type=date] { width: 135px; }
+.tab.ger tr.crit-linha td:first-child { box-shadow: inset 3px 0 0 var(--vermelho); }
+.tab.ger input.atrasado { color: var(--vermelho); font-weight: 600; }
+
+.tab.ger td:nth-child(2) select { min-width: 110px; }
+.tab.ger td:nth-child(7) select { min-width: 125px; }
+.tab.ger td:nth-child(4) select { width: 52px !important; }
+

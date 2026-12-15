@@ -68,7 +68,7 @@ function padrao() {
   return {
     versao: 1, atualizadoEm: '',
     config: { projeto: 'RIVALI 750/EURONAV', horario: '07:30 às 12:30 / 13:30 às 17:30', assinatura: '' },
-    responsaveis: [], // nomes ficam só nos dados (nuvem privada), não no código público
+    responsaveis: [], // nomes ficam nos dados (RDO › + Adicionar nome), não no código
     colaboradores: [], // cadastrados no Quadro de horário › Colaboradores (ficam nos dados, não no código)
     materiais: MATERIAIS.map(([nome, unid, q]) => ({ nome, unid, porPeca: Object.fromEntries(PECAS.map((p, i) => [p, q[i]])) })),
     barcos: [], tarefas: [], horarios: {}, rdos: {},
@@ -131,8 +131,53 @@ async function carregar() {
   const validas = [local, ...fontes].filter(x => x && x.versao);
   S = validas.sort((a, b) => (b.atualizadoEm || '').localeCompare(a.atualizadoEm || ''))[0] || padrao();
   if (fontes.some(f => !f.versao || f.atualizadoEm < S.atualizadoEm) || (local && local.atualizadoEm < S.atualizadoEm)) { salvarLocal(); enviar(); }
+  // a agenda pessoal fica fixa no primeiro responsável cadastrado (gravado nos dados)
+  if (!S.config.donoAgenda && S.responsaveis[0]) { S.config.donoAgenda = S.responsaveis[0]; salvarLocal(); }
   S.tarefas.forEach(t => { if (t.tipo === 'macro' && !t.dono) t.dono = donoAgenda(); });
+  await importarHistorico();
   marcarSync();
+}
+// Histórico (RDOs de 2026, colaboradores, ponto e estoque) gerado das planilhas da empresa.
+// Só existe no computador da empresa (pasta importacao/); entra uma vez e não apaga nada já lançado.
+const PACOTES_IMPORTACAO = ['historico-2026.json', 'estoque-lm.json'];
+async function importarHistorico() { for (const p of PACOTES_IMPORTACAO) await importarPacote(p); }
+async function importarPacote(arq) {
+  let h;
+  try {
+    const r = await fetch('importacao/' + arq, { cache: 'no-store' });
+    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return;
+    h = await r.json();
+  } catch { return; }
+  S.importados = S.importados || [];
+  if (!h.id || S.importados.includes(h.id)) return;
+  if (!h.rdos) { // pacote só de estoque
+    if (h.estoque && (!S.estoque || (S.estoque.importadoEm || '') < h.estoque.importadoEm)) { S.estoque = h.estoque; window._estF = null; }
+    S.importados.push(h.id); salvar();
+    setTimeout(() => toast(`Estoque atualizado: ${h.estoque.linhas.length} itens, com os materiais das LMs`), 900);
+    return;
+  }
+  h.colaboradores = h.colaboradores || []; h.responsaveis = h.responsaveis || [];
+  const porNome = n => S.colaboradores.find(c => norm(c.nome) === norm(n));
+  h.colaboradores.forEach(c => { if (!porNome(c.nome)) S.colaboradores.push({ id: uid(), nome: c.nome, funcao: c.funcao }); });
+  h.responsaveis.forEach(n => { if (!S.responsaveis.some(x => norm(x) === norm(n))) S.responsaveis.push(n); });
+  let nr = 0, nh = 0;
+  Object.values(h.rdos).forEach(r => {
+    if (!S.rdos[r.data]) {
+      S.rdos[r.data] = { data: r.data, responsavel: r.responsavel || S.responsaveis[0] || '', atividades: r.atividades.map(a => ({ id: uid(), texto: a.texto, inicio: a.inicio || '', fim: a.fim || '', tarefaId: '' })),
+        ocorrencias: r.ocorrencias || '', descricao: r.descricao || '', materiais: (r.materiais || []).map(m => ({ desc: m.desc, qtd: m.qtd })), imagens: [], origem: r.origem };
+      nr++;
+    }
+    // ponto: quem aparece no RDO estava presente; o RDO não traz hora, então vale o horário padrão
+    const hd = S.horarios[r.data] = S.horarios[r.data] || {};
+    r.presentes.forEach(p => {
+      const c = porNome(p.nome); if (!c || hd[c.id]) return;
+      hd[c.id] = { chegada: '07:30', saidaAlmoco: '12:30', retornoAlmoco: '13:30', saida: '17:30', origem: 'RDO' }; nh++;
+    });
+  });
+  if (h.estoque && (!S.estoque || (S.estoque.importadoEm || '') < h.estoque.importadoEm)) S.estoque = h.estoque;
+  S.importados.push(h.id);
+  salvar();
+  setTimeout(() => toast(`Histórico 2026 carregado: ${nr} RDOs, ${S.colaboradores.length} colaboradores, ${nh} pontos e estoque`), 600);
 }
 function salvarLocal() {
   try { localStorage.setItem('euronav-db', JSON.stringify(S)); }
@@ -226,13 +271,64 @@ function rota() {
   const [caminho, qs] = h.split('?');
   const [pag, id] = caminho.split('/');
   const q = Object.fromEntries(new URLSearchParams(qs || ''));
-  const P = PAGINAS[pag] || PAGINAS.home;
+  // acesso: completo só no computador da empresa (servidor local) ou no aparelho com a chave da nuvem.
+  // Quem recebe o link vê apenas o mapeamento de processos publicado (#mapa).
+  let P = PAGINAS[pag] || PAGINAS.home;
+  if (P !== PAGINAS.mapa && !acessoTotal()) P = PAGINAS.bloqueado;
+  document.body.classList.toggle('visitante', !acessoTotal());
   $('#btnVoltar').hidden = P === PAGINAS.home;
   $('#tituloPagina').textContent = P.titulo;
   P.render(id, q);
   window.scrollTo(0, 0);
 }
 const render = () => { const y = window.scrollY; rota(); window.scrollTo(0, y); };
+const acessoTotal = () => servidorOk || !!nuvemCfg() || location.protocol === 'file:';
+
+PAGINAS.bloqueado = {
+  titulo: 'Acesso restrito',
+  render() {
+    $('#app').innerHTML = `<div class="secao" style="max-width:520px;margin:30px auto;text-align:center">
+      <h2 style="justify-content:center">Acesso restrito</h2>
+      <p class="muted">Este aplicativo é de uso interno da EURONAV. Se você recebeu um link do mapeamento de processos, abra o link completo que foi enviado.</p>
+      <p><a class="btn prim" href="#mapa">Ver mapeamento de processos</a></p>
+      <details style="margin-top:18px;text-align:left"><summary class="muted">Sou o responsável pelo app</summary>
+        <p class="muted">Informe a chave de acesso (usuário, repositório de dados e token do GitHub) para liberar o app neste aparelho.</p>
+        <button class="btn" onclick="A.configNuvem()">Liberar acesso neste aparelho</button></details>
+    </div>`;
+  }
+};
+
+// ---- mapeamento compartilhado (somente leitura) ----
+const SITE_REPO_PADRAO = 'euronav-app';
+function htmlMapeamento(itens, fm, onFiltro) {
+  const todos = [...new Set(itens.map(m => m.molde))];
+  const moldes = fm ? todos.filter(x => x === fm) : todos;
+  const hh = m => (m.horas || 0) * (+m.efetivo || 0);
+  const soma = (l, fn) => l.reduce((s, m) => s + (fn(m) || 0), 0);
+  const h = min => min ? fmtHoras(Math.round(min)) : '';
+  const vis = itens.filter(m => moldes.includes(m.molde));
+  return `<div class="linha" style="margin-bottom:8px"><select class="fixo" style="width:auto" onchange="${onFiltro}"><option value="">Todos os moldes (${todos.length})</option>${todos.map(x => `<option ${x === fm ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></div>
+    <div class="rolagem"><table class="tab"><tr><th>Código</th><th>Molde</th><th>Processo</th><th class="num">Efetivo</th><th class="num">Horas</th><th class="num">Homem-hora</th></tr>
+    ${moldes.map(mo => { const ms = itens.filter(m => m.molde === mo); return ms.map(m => `<tr><td><b>${esc(m.codigo)}</b></td><td>${esc(m.molde)}</td><td>${esc(m.processo)}</td><td class="num">${m.efetivo ?? ''}</td><td class="num">${h(m.horas)}</td><td class="num">${h(hh(m))}</td></tr>`).join('')
+      + `<tr><td></td><td colspan="3" class="muted">Subtotal ${esc(mo)}</td><td class="num"><b>${h(soma(ms, m => m.horas))}</b></td><td class="num"><b>${h(soma(ms, hh))}</b></td></tr>`; }).join('')}
+    <tr><th colspan="4">Total${fm ? ' · ' + esc(fm) : ' da embarcação'}</th><th class="num">${h(soma(vis, m => m.horas)) || '0h'}</th><th class="num">${h(soma(vis, hh)) || '0h'}</th></tr></table></div>`;
+}
+let mapaPublicado = null;
+PAGINAS.mapa = {
+  titulo: 'Mapeamento de processos',
+  async render() {
+    $('#btnVoltar').hidden = !acessoTotal();
+    if (!mapaPublicado) {
+      $('#app').innerHTML = '<p class="muted" style="padding:20px">Carregando…</p>';
+      try { const r = await fetch('mapeamento.json?t=' + Date.now(), { cache: 'no-store' }); mapaPublicado = r.ok ? await r.json() : { itens: [] }; } catch { mapaPublicado = { itens: [] }; }
+    }
+    const p = mapaPublicado;
+    $('#app').innerHTML = `<div class="secao"><h2>Mapeamento de macro-processos</h2>
+      <p class="muted">${p.autor ? 'Autor: ' + esc(p.autor) + ' · ' : ''}${p.data ? 'Data: ' + fmt(p.data) + ' · ' : ''}${p.publicadoEm ? 'Atualizado em ' + new Date(p.publicadoEm).toLocaleString('pt-BR') : ''} · somente leitura</p>
+      ${p.itens && p.itens.length ? htmlMapeamento(p.itens, window._mapaMolde || '', "window._mapaMolde=this.value;PAGINAS.mapa.render()") : '<p class="muted">O mapeamento ainda não foi publicado.</p>'}
+    </div>`;
+  }
+};
 
 // =========================================================
 // HOME
@@ -307,7 +403,7 @@ PAGINAS.rdo = {
     if (!existe) rascunhos[d] = novoRdo(d); // remonta o rascunho com o cronograma atual
     const r = rdoRascunho(d);
     const ant = diaUtilAnterior(d);
-    const lista = Object.keys(S.rdos).sort().reverse().slice(0, 30);
+    const lista = Object.keys(S.rdos).sort().reverse();
     const equipe = equipeDoDia(d);
     $('#app').innerHTML = `
     <div class="secao">
@@ -408,7 +504,7 @@ function cardTarefa(t) {
     </div></div>`;
 }
 const donoAgenda = () => S.config.donoAgenda || S.responsaveis[0] || '';
-// primeiro nome, parte do nome ou o nome completo do primeiro responsável contam como do dono da agenda
+// primeiro nome, nome e sobrenome ou o nome completo contam como do dono da agenda
 function ehDaAgenda(t) {
   const dono = norm(t.dono); if (!dono) return false;
   const nome = norm(donoAgenda()).split(' ');
@@ -462,13 +558,89 @@ PAGINAS.cronograma = {
         ${noMes.map(t => `<tr><td class="nome" onclick="A.editarTarefa('${t.id}')" style="cursor:pointer">${t.tipo === 'macro' ? '<b>' : '&nbsp;&nbsp;'}${esc(t.titulo)}${t.tipo === 'macro' ? '</b>' : ''} <span class="muted">${esc([barco(t.barcoId)?.inscricao, t.dono].filter(Boolean).join(' · '))}</span></td>
           ${diasMes.map(dd => `<td class="${fimDeSemana(dd) ? 'fds' : ''} ${ativaEm(t, dd) ? 'on ' + (t.critico ? 'critico ' : '') + (t.status === 'Concluída' ? 'concluida' : '') : ''}"></td>`).join('')}</tr>`).join('')}
       </table></div>` : '<p class="muted">Sem atividades neste mês.</p>'}
-    </div>`;
+    </div>
+    ${gerenciador()}`;
   }
 };
+// gerenciador: todas as atividades (de todos os responsáveis), editáveis direto na tabela
+function gerenciador() {
+  const g = window._ger = window._ger || { b: '', r: '', st: 'abertas', q: '' };
+  const nomes = [...new Set([...S.responsaveis, ...S.tarefas.map(t => t.dono).filter(Boolean)])];
+  const ts = S.tarefas.filter(t => (!g.b || t.barcoId === g.b) && (!g.r || norm(t.dono) === norm(g.r))
+      && (g.st === 'todas' || (g.st === 'abertas' ? t.status !== 'Concluída' : t.status === g.st))
+      && (!g.q || norm(t.titulo + ' ' + (t.descricao || '')).includes(norm(g.q))))
+    .sort((a, b) => (a.inicio || a.prazo || '9').localeCompare(b.inicio || b.prazo || '9'));
+  const sel = (k, opts, v) => `<select class="fixo" style="width:auto" onchange="window._ger.${k}=this.value;render()">${opts.map(([val, txt]) => `<option value="${esc(val)}" ${val === v ? 'selected' : ''}>${esc(txt)}</option>`).join('')}</select>`;
+  const campo = (t, k) => `onchange="A.tarefaCampo('${t.id}','${k}',this.value)"`;
+  return `<div class="secao"><h2>Gerenciador de atividades <span class="muted">${ts.length} de ${S.tarefas.length}</span>
+      <span class="acoes"><button class="btn peq prim" onclick="A.novaLinhaTarefa()">+ Atividade</button></span></h2>
+    <p class="muted">Todas as atividades do cronograma, de todos os responsáveis. Altere direto na tabela: salva na hora.</p>
+    <div class="linha" style="margin-bottom:10px">
+      ${sel('b', [['', 'Todos os barcos'], ...S.barcos.map(b => [b.id, nomeBarco(b)])], g.b)}
+      ${sel('r', [['', 'Todos os responsáveis'], ...nomes.map(n => [n, n])], g.r)}
+      ${sel('st', [['abertas', 'Não concluídas'], ['todas', 'Todos os status'], ...STATUS.map(s => [s, s])], g.st)}
+      <input type="text" placeholder="Buscar atividade" value="${esc(g.q)}" onchange="window._ger.q=this.value;render()">
+    </div>
+    <datalist id="gerDonos">${nomes.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+    ${ts.length ? `<div class="rolagem"><table class="tab ger"><tr><th>Atividade</th><th>Barco</th><th>Responsável</th><th>Colaboradores</th><th>Início</th><th>Fim</th><th>Status</th><th></th></tr>
+    ${ts.map(t => `<tr class="${t.critico ? 'crit-linha' : ''}">
+      <td style="min-width:200px"><input type="text" value="${esc(t.titulo)}" ${campo(t, 'titulo')}>${t.tipo === 'macro' ? '<span class="tag">macro</span>' : ''}</td>
+      <td><select ${campo(t, 'barcoId')}><option value="">—</option>${S.barcos.map(b => `<option value="${b.id}" ${b.id === t.barcoId ? 'selected' : ''}>${esc(b.inscricao || nomeBarco(b))}</option>`).join('')}</select></td>
+      <td style="min-width:150px"><input type="text" list="gerDonos" value="${esc(t.dono || '')}" ${campo(t, 'dono')}></td>
+      <td style="min-width:170px">${(t.colaboradores || []).map(cid => colab(cid) ? `<span class="tag">${esc(colab(cid).nome)} <a style="cursor:pointer" onclick="A.tarefaColab('${t.id}','${cid}',false)">×</a></span>` : '').join(' ')}
+        <select style="width:auto" onchange="A.tarefaColab('${t.id}',this.value,true)"><option value="">+</option>${S.colaboradores.filter(c => !(t.colaboradores || []).includes(c.id)).map(c => `<option value="${c.id}">${esc(c.nome)}</option>`).join('')}</select></td>
+      <td><input type="date" value="${t.inicio || ''}" ${campo(t, 'inicio')}></td>
+      <td><input type="date" value="${t.prazo || ''}" class="${t.status !== 'Concluída' && t.prazo && t.prazo < hoje() ? 'atrasado' : ''}" ${campo(t, 'prazo')}></td>
+      <td><select ${campo(t, 'status')}>${STATUS.map(s => `<option ${s === t.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
+      <td style="white-space:nowrap"><button class="crit ${t.critico ? 'on' : ''}" onclick="A.critico('${t.id}')">!</button> <button class="btn peq" onclick="A.editarTarefa('${t.id}')">Mais</button> <button class="x" onclick="A.excluirTarefa('${t.id}')">×</button></td></tr>`).join('')}
+    </table></div>` : '<p class="muted">Nenhuma atividade com esses filtros.</p>'}
+  </div>`;
+}
 
 // =========================================================
 // 3 · QUADRO DE HORÁRIO
 // =========================================================
+function minutosTrab(h) {
+  const m = s => { if (!s) return null; const [a, b] = s.split(':').map(Number); return a * 60 + b; };
+  const c = m(h.chegada), sa = m(h.saidaAlmoco), ra = m(h.retornoAlmoco), s = m(h.saida);
+  if (h.falta || c == null || s == null) return 0;
+  let t = s - c; if (sa != null && ra != null) t -= (ra - sa);
+  return Math.max(t, 0);
+}
+const fmtHoras = min => `${Math.floor(min / 60)}h${min % 60 ? String(min % 60).padStart(2, '0') : ''}`;
+// horas do mês por colaborador (a partir do quadro de horário)
+function relatorioHoras(mes) {
+  const dias = Object.keys(S.horarios).filter(d => d.startsWith(mes));
+  return S.colaboradores.map(c => {
+    let min = 0, dt = 0, faltas = 0, incomp = 0;
+    dias.forEach(d => { const h = (S.horarios[d] || {})[c.id]; if (!h) return;
+      if (h.falta) { faltas++; return; }
+      const m = minutosTrab(h); if (m) { min += m; dt++; } else if (h.chegada || h.saida) incomp++; });
+    return { c, min, dt, faltas, incomp };
+  }).filter(r => r.min || r.faltas || r.incomp).sort((a, b) => b.min - a.min);
+}
+function secaoRelatorioHoras(dRef) {
+  const mes = window._relMes || dRef.slice(0, 7);
+  const [y, m] = mes.split('-').map(Number);
+  const rel = relatorioHoras(mes);
+  const tot = rel.reduce((s, r) => s + r.min, 0);
+  const mesAnt = iso(new Date(y, m - 2, 1)).slice(0, 7), mesProx = iso(new Date(y, m, 1)).slice(0, 7);
+  return `<div class="secao"><h2>Relatório de horas · ${MESES[m - 1]} ${y}
+      <span class="acoes"><button class="btn peq" onclick="window._relMes='${mesAnt}';render()">‹</button><button class="btn peq" onclick="window._relMes='';render()">Atual</button><button class="btn peq" onclick="window._relMes='${mesProx}';render()">›</button>
+      ${rel.length ? `<button class="btn peq prim" onclick="A.exportarHoras('${mes}')">Exportar XLSX</button>` : ''}</span></h2>
+    ${rel.length ? `<table class="tab"><tr><th>Funcionário</th><th>Função</th><th class="num">Dias trabalhados</th><th class="num">Faltas</th><th class="num">Horas no mês</th></tr>
+      ${rel.map(r => `<tr><td><b>${esc(r.c.nome)}</b></td><td class="muted">${esc(r.c.funcao)}</td><td class="num">${r.dt}</td><td class="num ${r.faltas ? 'alerta' : ''}">${r.faltas || ''}</td><td class="num"><b>${fmtHoras(r.min)}</b>${r.incomp ? ` <span class="muted" title="dias com ponto incompleto (sem chegada ou saída)">(+${r.incomp} incompleto)</span>` : ''}</td></tr>`).join('')}
+      <tr><th colspan="4">Total da equipe</th><th class="num">${fmtHoras(tot)}</th></tr></table>`
+      : '<p class="muted">Nenhum horário lançado neste mês.</p>'}
+  </div>`;
+}
+// opções do quadro de horário: barco › macro-processo
+function opcoesMacro(h) {
+  const sel = `${h.macroBarco || ''}|${h.macroId || ''}`;
+  const op = (b, m) => { const v = `${b}|${m.id}`; return `<option value="${v}" ${v === sel ? 'selected' : ''}>${esc(m.codigo)} ${esc(m.molde)} · ${esc(m.processo)}</option>`; };
+  const grupos = S.barcos.map(b => `<optgroup label="${esc(b.inscricao || nomeBarco(b))}">${macros().map(m => op(b.id, m)).join('')}</optgroup>`).join('');
+  return `<option value="|">—</option>${grupos}<optgroup label="${S.barcos.length ? 'Sem barco definido' : 'Macro-processos'}">${macros().map(m => op('', m)).join('')}</optgroup>`;
+}
 function horasTrab(h) {
   const m = s => { if (!s) return null; const [a, b] = s.split(':').map(Number); return a * 60 + b; };
   const c = m(h.chegada), sa = m(h.saidaAlmoco), ra = m(h.retornoAlmoco), s = m(h.saida);
@@ -486,28 +658,31 @@ PAGINAS.horario = {
     <div class="secao"><div class="linha">
       <label class="campo"><span>Data</span><input type="date" value="${d}" onchange="location.hash='#horario?d='+this.value"></label>
       <button class="btn fixo" onclick="A.horPadrao('${d}')">Preencher horário padrão</button>
+      <button class="btn fixo" onclick="A.repetirMacros('${d}')">Repetir processos do dia anterior</button>
       <button class="btn fixo" onclick="A.gerenciarColab()">Colaboradores</button>
       <a class="btn fixo" href="#rdo?d=${d}">Ir para o RDO</a>
     </div></div>
 
     <div class="secao"><h2>Ponto do dia · ${NOMES_DIA[dow(d)]} ${fmt(d)}</h2>
-      <div class="rolagem"><table class="tab hor"><tr><th>Colaborador</th><th>Falta</th><th>Chegada</th><th>Saída almoço</th><th>Retorno almoço</th><th>Saída</th><th>Horas</th><th>Atividade planejada (cronograma)</th></tr>
+      <div class="rolagem"><table class="tab hor"><tr><th>Colaborador</th><th>Falta</th><th>Chegada</th><th>Saída almoço</th><th>Retorno almoço</th><th>Saída</th><th>Horas</th><th>Atividade planejada (cronograma)</th><th>Macro-processo (controle)</th></tr>
       ${S.colaboradores.map(c => { const h = hd[c.id] || {}; const f = k => `<td><input type="time" ${h.falta ? 'disabled' : ''} value="${h[k] || ''}" onchange="A.hor('${d}','${c.id}','${k}',this.value)"></td>`; return `<tr ${h.falta ? 'style="background:#fdecea"' : ''}>
         <td><b>${esc(c.nome)}</b><br><span class="muted">${esc(c.funcao)}</span></td>
         <td><label style="white-space:nowrap"><input type="checkbox" ${h.falta ? 'checked' : ''} onchange="A.falta('${d}','${c.id}',this.checked)"> Falta</label>
           ${h.falta ? `<input type="text" placeholder="motivo" value="${esc(h.motivo || '')}" style="margin-top:4px;min-width:110px" onchange="A.hor('${d}','${c.id}','motivo',this.value)">` : ''}</td>
         ${f('chegada')}${f('saidaAlmoco')}${f('retornoAlmoco')}${f('saida')}
         <td>${h.falta ? '<span class="alerta">falta</span>' : horasTrab(h)}</td>
-        <td><select onchange="A.hor('${d}','${c.id}','tarefaId',this.value)"><option value="">—</option>${ativas.map(t => `<option value="${t.id}" ${h.tarefaId === t.id ? 'selected' : ''}>${esc(t.titulo)}${barco(t.barcoId) ? ' · ' + esc(barco(t.barcoId).inscricao) : ''}</option>`).join('')}</select></td></tr>`; }).join('')}
+        <td><select onchange="A.hor('${d}','${c.id}','tarefaId',this.value)"><option value="">—</option>${ativas.map(t => `<option value="${t.id}" ${(h.tarefaId || (h.falta ? '' : (ativas.find(x => (x.colaboradores || []).includes(c.id)) || {}).id)) === t.id ? 'selected' : ''}>${esc(t.titulo)}${barco(t.barcoId) ? ' · ' + esc(barco(t.barcoId).inscricao) : ''}</option>`).join('')}</select></td>
+        <td><select style="min-width:180px" onchange="A.horMacro('${d}','${c.id}',this.value)">${opcoesMacro(h)}</select></td></tr>`; }).join('')}
       </table></div>
     </div>
 
     <div class="secao"><h2>Planejamento do dia (do cronograma)</h2>
       ${ativas.length ? `<table class="tab"><tr><th>Atividade</th><th>Dono</th><th>Equipe alocada</th><th>Prazo</th></tr>
       ${ativas.map(t => `<tr><td>${esc(t.titulo)} ${t.critico ? '<span class="alerta">●</span>' : ''}</td><td>${esc(t.dono || '')}</td>
-        <td>${S.colaboradores.filter(c => (hd[c.id] || {}).tarefaId === t.id).map(c => `<span class="tag">${esc(c.nome)}</span>`).join('') || '<span class="muted">ninguém</span>'}</td>
+        <td>${S.colaboradores.filter(c => (hd[c.id] || {}).tarefaId === t.id || (!(hd[c.id] || {}).tarefaId && (t.colaboradores || []).includes(c.id))).map(c => `<span class="tag">${esc(c.nome)}</span>`).join('') || '<span class="muted">ninguém</span>'}</td>
         <td class="${t.prazo < d ? 'alerta' : ''}">${fmt(t.prazo)}</td></tr>`).join('')}</table>` : '<p class="muted">Nenhuma atividade no cronograma para este dia.</p>'}
-    </div>`;
+    </div>
+    ${secaoRelatorioHoras(d)}`;
   }
 };
 
@@ -562,10 +737,31 @@ PAGINAS.estoque = {
       </table></div>
     </div>
 
-    ${e ? `<details class="secao"><summary>Planilha importada (${itensEstoque().length} itens)</summary><div class="rolagem"><table class="tab"><tr><th>Item</th><th>Un.</th><th class="num">Qtd</th></tr>
-      ${itensEstoque().map(i => `<tr><td>${esc(i.nome)}</td><td>${esc(i.unid)}</td><td class="num">${fmtN(i.qtd)}</td></tr>`).join('')}</table></div></details>` : ''}`;
+    ${e ? tabelaEstoque(e) : ''}`;
   }
 };
+// planilha completa, com filtro por aba/classificação e busca
+function tabelaEstoque(e) {
+  const f = window._estF = window._estF || { cls: '', grp: '', q: '', baixo: false };
+  const ix = re => e.cabecalho.findIndex(c => re.test(c || ''));
+  const cCls = ix(/classifica/i), cEnd = ix(/endere/i), cMin = ix(/m[ií]nimo/i), cIdeal = ix(/ideal/i), cNec = ix(/necessidade|reposi/i), cGrp = ix(/^grupo/i), cOri = ix(/^origem/i);
+  const v = (l, i) => i >= 0 ? (l[i] ?? '') : '';
+  const grupos = cGrp >= 0 ? [...new Set(e.linhas.map(l => String(v(l, cGrp))).filter(Boolean))].sort() : [];
+  const classes = cCls >= 0 ? [...new Set(e.linhas.map(l => String(v(l, cCls))).filter(Boolean))] : [];
+  const linhas = e.linhas.filter(l => String(l[e.colNome] ?? '').trim()).filter(l =>
+    (!f.cls || String(v(l, cCls)) === f.cls) && (!f.grp || String(v(l, cGrp)) === f.grp) && (!f.q || norm(l[e.colNome]).includes(norm(f.q))) && (!f.baixo || (cMin >= 0 && num(l[e.colQtd]) < num(v(l, cMin)))));
+  const nBaixo = cMin >= 0 ? e.linhas.filter(l => num(l[e.colQtd]) < num(v(l, cMin))).length : 0;
+  return `<div class="secao"><h2>Planilha de estoque · ${esc(e.arquivo)} <span class="muted">${linhas.length} de ${e.linhas.length} itens${nBaixo ? ` · <span class="alerta">${nBaixo} abaixo do mínimo</span>` : ''}</span></h2>
+    <div class="linha" style="margin-bottom:10px">
+      ${grupos.length ? `<select class="fixo" style="width:auto" onchange="window._estF.grp=this.value;render()"><option value="">Todas as categorias</option>${grupos.map(c => `<option ${c === f.grp ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>` : ''}
+      <input type="text" placeholder="Buscar item" value="${esc(f.q)}" onchange="window._estF.q=this.value;render()">
+      ${cMin >= 0 ? `<label class="fixo" style="white-space:nowrap"><input type="checkbox" ${f.baixo ? 'checked' : ''} onchange="window._estF.baixo=this.checked;render()"> Só abaixo do mínimo</label>` : ''}
+    </div>
+    <div class="rolagem"><table class="tab"><tr><th>Item</th>${cGrp >= 0 ? '<th>Categoria</th>' : ''}${cEnd >= 0 ? '<th>Endereço</th>' : ''}<th>Un.</th><th class="num">Atual</th>${cMin >= 0 ? '<th class="num">Mín.</th>' : ''}${cIdeal >= 0 ? '<th class="num">Ideal</th>' : ''}${cNec >= 0 ? '<th class="num">Repor</th>' : ''}</tr>
+    ${linhas.map(l => { const baixo = cMin >= 0 && num(l[e.colQtd]) < num(v(l, cMin)); return `<tr><td>${esc(l[e.colNome])}</td>${cGrp >= 0 ? `<td class="muted">${esc(v(l, cGrp))}</td>` : ''}${cEnd >= 0 ? `<td class="muted">${esc(v(l, cEnd))}</td>` : ''}
+      <td>${esc(e.colUnid >= 0 ? l[e.colUnid] ?? '' : '')}</td><td class="num ${baixo ? 'alerta' : ''}">${fmtN(num(l[e.colQtd]))}</td>${cMin >= 0 ? `<td class="num">${fmtN(num(v(l, cMin)))}</td>` : ''}${cIdeal >= 0 ? `<td class="num">${fmtN(num(v(l, cIdeal)))}</td>` : ''}${cNec >= 0 ? `<td class="num">${num(v(l, cNec)) ? fmtN(num(v(l, cNec))) : ''}</td>` : ''}</tr>`; }).join('')}
+    </table></div></div>`;
+}
 function cellVal(v) {
   if (v && typeof v === 'object') {
     if (v instanceof Date) return iso(v);
@@ -579,10 +775,38 @@ function cellVal(v) {
 // 5 · ENGENHARIA
 // =========================================================
 let arquivosLam = null;
+let lamNuvem = null; // caminhos dos PDFs guardados na nuvem (pasta laminacao/ do repositório de dados)
 async function listarLam() {
   if (arquivosLam) return arquivosLam;
-  try { const r = await fetch('api/laminacao', { cache: 'no-store' }); arquivosLam = r.ok ? await r.json() : []; } catch { arquivosLam = []; }
+  try { const r = await fetch('api/laminacao', { cache: 'no-store' }); arquivosLam = r.ok && (r.headers.get('content-type') || '').includes('json') ? await r.json() : []; } catch { arquivosLam = []; }
+  lamNuvem = [];
+  const c = nuvemCfg();
+  if (c) try {
+    const r = await fetch(`https://api.github.com/repos/${c.dono}/${c.repo}/git/trees/HEAD?recursive=1&t=${Date.now()}`, { headers: nuvemHdr(c), cache: 'no-store' });
+    if (r.ok) lamNuvem = (await r.json()).tree.filter(x => x.type === 'blob' && /^laminacao\/.+\.pdf$/i.test(x.path)).map(x => x.path.slice(10));
+  } catch { }
+  // fora da empresa, a lista vem da nuvem
+  if (!arquivosLam.length) arquivosLam = lamNuvem.map(p => ({ pasta: p.includes('/') ? p.split('/').slice(-2)[0] : '', nome: p.split('/').pop(), caminho: p, modificado: '', soNuvem: true }));
   return arquivosLam;
+}
+const urlNuvemArq = (c, caminho) => `https://api.github.com/repos/${c.dono}/${c.repo}/contents/laminacao/${caminho.split('/').map(encodeURIComponent).join('/')}`;
+async function abrirPdfLam(caminho) {
+  if (servidorOk && arquivosLam && arquivosLam.some(a => a.caminho === caminho && !a.soNuvem))
+    return window.open('lam/' + caminho.split('/').map(encodeURIComponent).join('/'), '_blank');
+  const c = nuvemCfg();
+  if (!c || !(lamNuvem || []).includes(caminho)) return toast('Esse PDF ainda não está na nuvem. No computador da empresa, use "Enviar PDFs para a nuvem" na Engenharia.');
+  const w = window.open('', '_blank'); if (w) w.document.write('<p style="font-family:sans-serif">Abrindo plano de laminação…</p>');
+  try {
+    const r = await fetch(urlNuvemArq(c, caminho), { headers: nuvemHdr(c, true), cache: 'no-store' });
+    if (!r.ok) throw new Error('GitHub ' + r.status);
+    const url = URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/pdf' }));
+    if (w) w.location.href = url; else window.open(url, '_blank');
+  } catch (e) { if (w) w.close(); toast('Não abriu: ' + e.message); }
+}
+function base64Bytes(buf) {
+  const b = new Uint8Array(buf); let s = '';
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 PAGINAS.engenharia = {
   titulo: 'Engenharia',
@@ -613,10 +837,18 @@ PAGINAS.engenharia = {
           <b>${esc(dc.peca)}</b>
           <div class="leg">Autor: ${esc(dc.autor || '—')}<br>Revisão: ${esc(dc.revisao || '—')}<br>Data da revisão: ${dc.data ? fmt(dc.data) : (f ? fmt(f.modificado) + ' (arquivo)' : '—')}</div>
           ${dc.arquivo ? `<span class="muted" style="font-size:12px">${esc(dc.arquivo.split('/').pop())}</span>` : ''}
-          ${!arqs.length && dc.arquivo ? '<span class="semarq">abra pelo INICIAR APP.bat para ver o arquivo</span>' : ''}
+          ${!f && dc.arquivo && !dc.link ? '<span class="semarq">PDF só no computador da empresa (envie para a nuvem)</span>' : ''}
           ${fl.length ? `<span class="semarq" style="color:var(--vermelho)">Falta: ${fl.join(', ')}</span>` : '<span class="ok" style="font-size:12px">Completo</span>'}
           <button class="btn peq" onclick="event.stopPropagation();A.editarDoc('${dc.id}')">Editar legenda</button>
         </div>`; }).join('')}</div>
+    </div>
+
+    <div class="secao"><h2>Todos os PDFs de laminação <span class="muted">${arqs.length}</span>
+      ${servidorOk && nuvemCfg() && arqs.some(a => !lamNuvem.includes(a.caminho)) ? `<span class="acoes"><button class="btn peq prim" onclick="A.enviarLam()">Enviar PDFs para a nuvem (${arqs.filter(a => !lamNuvem.includes(a.caminho)).length})</button></span>` : ''}</h2>
+      ${arqs.length ? `<table class="tab"><tr><th>Pasta</th><th>Arquivo</th><th>Data</th><th>Nuvem</th></tr>${arqs.map(a => `<tr style="cursor:pointer" onclick="abrirPdfLam(decodeURIComponent('${encodeURIComponent(a.caminho)}'))">
+        <td>${esc(a.pasta)}</td><td><b>${esc(a.nome)}</b></td><td>${a.modificado ? fmt(a.modificado) : ''}</td><td>${lamNuvem.includes(a.caminho) ? '<span class="ok">✓</span>' : nuvemCfg() ? '<span class="muted">não enviado</span>' : '<span class="muted">—</span>'}</td></tr>`).join('')}</table>`
+        : `<p class="muted">${nuvemCfg() ? 'Nenhum PDF na nuvem ainda. No computador da empresa, abra esta página e toque em "Enviar PDFs para a nuvem".' : 'Abra pelo INICIAR APP.bat no computador da empresa, ou configure a nuvem na tela inicial.'}</p>`}
+      ${servidorOk && !nuvemCfg() ? '<p class="muted">Para abrir estes PDFs no site e no celular, configure a nuvem na tela inicial (Usar em vários computadores) e envie os PDFs.</p>' : ''}
     </div>
 
     <div class="secao"><h2>Chamados <span class="acoes"><button class="btn peq prim" onclick="A.novoChamado()">+ Abrir chamado</button></span></h2>
@@ -641,6 +873,111 @@ function colabsDoBarco(b) {
   Object.values(S.horarios).forEach(hd => Object.entries(hd).forEach(([cid, h]) => { const t = tarefa(h.tarefaId); if (t && t.barcoId === b.id) ids.add(cid); }));
   return [...ids].map(colab).filter(Boolean);
 }
+// ---------- mapeamento de macro-processos (código · molde · processo · efetivo · horas) ----------
+const MACROS_PADRAO = [
+  ['C01', 'Casco', 'Pintura', 2], ['C02', 'Casco', 'Skin-coat', 3], ['C03', 'Casco', 'Preparação da infusão', 3], ['C04', 'Casco', 'Infusão', 2], ['C05', 'Casco', 'Retirada material infusão', 2],
+  ['V01', 'Convés', 'Pintura', 2], ['V02', 'Convés', 'Skin Coat', 3], ['V03', 'Convés', 'Laminação média', 3], ['V04', 'Convés', 'Laminação PET/reforços', 3], ['V05', 'Convés', 'Laminação final', 3], ['V06', 'Convés', 'Desmolde', 2],
+  ['S01', 'Sede', 'Pintura', 2], ['S02', 'Sede', 'Skin Coat', 3], ['S03', 'Sede', 'Laminação média', 3], ['S04', 'Sede', 'Laminação final', 3], ['S05', 'Sede', 'Desmolde', 2],
+  ['L01', 'Contra-casco', 'Pintura', 2], ['L02', 'Contra-casco', 'Skin Coat', 3], ['L03', 'Contra-casco', 'Laminação média', 3], ['L04', 'Contra-casco', 'Laminação final', 3],
+  ['P01', 'Painel', 'Pintura', 1], ['P02', 'Painel', 'Skin Coat', 2], ['P03', 'Painel', 'Laminação final', 2], ['P04', 'Painel', 'Desmolde', 2],
+  ['B01', 'Banco', 'Pintura', 1], ['B02', 'Banco', 'Skin Coat', 2], ['B03', 'Banco', 'Laminação final', 2], ['B04', 'Banco', 'Desmolde', 2],
+  // demais moldes da embarcação (mesmo padrão: peças grandes como a Sede, peças pequenas como o Painel)
+  ['PF01', 'Plataformas', 'Pintura', 2], ['PF02', 'Plataformas', 'Skin Coat', 3], ['PF03', 'Plataformas', 'Laminação média', 3], ['PF04', 'Plataformas', 'Laminação final', 3], ['PF05', 'Plataformas', 'Desmolde', 2],
+  ['TA01', 'Tampas', 'Pintura', 1], ['TA02', 'Tampas', 'Skin Coat', 2], ['TA03', 'Tampas', 'Laminação final', 2], ['TA04', 'Tampas', 'Desmolde', 2],
+  ['EN01', 'Encostos', 'Pintura', 1], ['EN02', 'Encostos', 'Skin Coat', 2], ['EN03', 'Encostos', 'Laminação final', 2], ['EN04', 'Encostos', 'Desmolde', 2],
+  ['AS01', 'Assentos', 'Pintura', 1], ['AS02', 'Assentos', 'Skin Coat', 2], ['AS03', 'Assentos', 'Laminação final', 2], ['AS04', 'Assentos', 'Desmolde', 2],
+  ['ME01', 'Mesas', 'Pintura', 1], ['ME02', 'Mesas', 'Skin Coat', 2], ['ME03', 'Mesas', 'Laminação final', 2], ['ME04', 'Mesas', 'Desmolde', 2],
+  ['DC01', 'Detalhe costado', 'Pintura', 1], ['DC02', 'Detalhe costado', 'Skin Coat', 2], ['DC03', 'Detalhe costado', 'Laminação final', 2], ['DC04', 'Detalhe costado', 'Desmolde', 2],
+  ['TB01', 'Tampa banco Rivali', 'Pintura', 1], ['TB02', 'Tampa banco Rivali', 'Skin Coat', 2], ['TB03', 'Tampa banco Rivali', 'Laminação final', 2], ['TB04', 'Tampa banco Rivali', 'Desmolde', 2],
+  ['IB01', 'Interno do banheiro', 'Pintura', 1], ['IB02', 'Interno do banheiro', 'Skin Coat', 2], ['IB03', 'Interno do banheiro', 'Laminação final', 2], ['IB04', 'Interno do banheiro', 'Desmolde', 2],
+];
+const novoMacro = ([codigo, molde, processo, efetivo]) => ({ id: uid(), codigo, molde, processo, efetivo });
+function macros() {
+  if (!S.macros) { S.macros = { data: hoje(), autor: S.config.assinatura || S.responsaveis[0] || '', versao: 2, itens: MACROS_PADRAO.map(novoMacro) }; salvar(); }
+  if ((S.macros.versao || 1) < 2) { // completa com os moldes que faltavam, sem mexer no que já foi editado
+    const tem = new Set(S.macros.itens.map(m => norm(m.codigo)));
+    MACROS_PADRAO.filter(p => !tem.has(norm(p[0]))).forEach(p => S.macros.itens.push(novoMacro(p)));
+    S.macros.versao = 2; salvar();
+  }
+  return S.macros.itens;
+}
+const macroPorId = id => macros().find(m => m.id === id);
+// horas realizadas: soma do quadro de horário de quem foi lançado no macro-processo (opcional: só de um barco)
+function horasMacro(barcoId) {
+  const r = {};
+  Object.entries(S.horarios).forEach(([d, hd]) => Object.entries(hd).forEach(([cid, h]) => {
+    if (!h.macroId || h.falta || (barcoId && h.macroBarco !== barcoId)) return;
+    const min = minutosTrab(h); if (!min) return;
+    const x = r[h.macroId] = r[h.macroId] || { min: 0, dias: new Set(), pessoas: new Set(), barcos: new Set(), ini: d, fim: d };
+    x.min += min; x.dias.add(d); x.pessoas.add(cid); if (h.macroBarco) x.barcos.add(h.macroBarco);
+    if (d < x.ini) x.ini = d; if (d > x.fim) x.fim = d;
+  }));
+  return r;
+}
+// horas digitadas: "12", "12,5", "12h30", "12:30"
+function lerHoras(v) {
+  v = String(v || '').trim().toLowerCase(); if (!v) return null;
+  const m = v.match(/^(\d+)\s*[h:]\s*(\d{1,2})?\s*(min)?$/); if (m) return +m[1] * 60 + (+m[2] || 0);
+  const n = parseFloat(v.replace(',', '.')); return isNaN(n) ? null : Math.round(n * 60);
+}
+const STATUS_MACRO = ['Não iniciado', 'Em andamento', 'Concluído'];
+// mapeamento geral (balanceamento da linha): valores digitados, independente do quadro de horário
+function tabelaMapeamento() {
+  const itens = macros();
+  const todos = [...new Set(itens.map(m => m.molde))];
+  const fm = window._macroMolde || '';
+  const moldes = fm ? todos.filter(x => x === fm) : todos;
+  const hh = m => (m.horas || 0) * (+m.efetivo || 0); // homem-hora
+  const soma = (l, fn) => l.reduce((s, m) => s + (fn(m) || 0), 0);
+  const h = min => min ? fmtHoras(Math.round(min)) : '';
+  const inp = (m, k, val, w, alinhar = 'left') => `<input type="text" style="width:${w}px;text-align:${alinhar}" value="${esc(val)}" onchange="A.macroCampo('${m.id}','${k}',this.value)">`;
+  const vis = itens.filter(m => moldes.includes(m.molde));
+  return `<div class="linha" style="margin-bottom:8px"><select class="fixo" style="width:auto" onchange="window._macroMolde=this.value;render()"><option value="">Todos os moldes (${todos.length})</option>${todos.map(x => `<option ${x === fm ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+    <span class="muted">Digite o efetivo e as horas de cada processo. Horas aceitam 12 · 12,5 · 12h30.</span></div>
+    <div class="rolagem"><table class="tab"><tr><th>Código</th><th>Molde</th><th>Processo</th><th class="num">Efetivo</th><th class="num">Horas</th><th class="num">Homem-hora</th><th></th></tr>
+    ${moldes.map(mo => { const ms = itens.filter(m => m.molde === mo); return ms.map(m => `<tr>
+        <td>${inp(m, 'codigo', m.codigo, 62)}</td><td>${inp(m, 'molde', m.molde, 110)}</td><td>${inp(m, 'processo', m.processo, 190)}</td>
+        <td class="num">${inp(m, 'efetivo', m.efetivo ?? '', 54, 'right')}</td>
+        <td class="num">${inp(m, 'horas', m.horas ? fmtHoras(m.horas) : '', 72, 'right')}</td>
+        <td class="num">${h(hh(m))}</td>
+        <td><button class="x" onclick="A.macroDel('${m.id}')">×</button></td></tr>`).join('')
+      + `<tr><td></td><td colspan="3" class="muted">Subtotal ${esc(mo)}</td><td class="num"><b>${h(soma(ms, m => m.horas))}</b></td><td class="num"><b>${h(soma(ms, hh))}</b></td><td></td></tr>`; }).join('')}
+    <tr><th colspan="4">Total${fm ? ' · ' + esc(fm) : ' da embarcação'}</th><th class="num">${h(soma(vis, m => m.horas)) || '0h'}</th><th class="num">${h(soma(vis, hh)) || '0h'}</th><th></th></tr></table></div>`;
+}function tabelaMacros(barcoId) {
+  const hm = horasMacro(barcoId);
+  const itens = macros();
+  const b = barcoId ? barco(barcoId) : null;
+  const dados = m => (b ? ((b.macros = b.macros || {})[m.id] = b.macros[m.id] || {}) : {});
+  const todos = [...new Set(itens.map(m => m.molde))];
+  const fm = window._macroMolde || '';
+  const molde = fm ? todos.filter(x => x === fm) : todos;
+  // realizado: no barco vale o valor digitado; se vazio, o somado do quadro de horário
+  const real = m => { const x = hm[m.id]; if (b) { const d = dados(m); return d.horas != null && d.horas !== '' ? d.horas : (x ? x.min : 0); } return x ? Math.round(x.min / Math.max(x.barcos.size, 1)) : 0; };
+  const prev = m => b && dados(m).prev != null && dados(m).prev !== '' ? dados(m).prev : (m.prev ?? null);
+  const efet = m => b && dados(m).efetivo != null && dados(m).efetivo !== '' ? dados(m).efetivo : m.efetivo;
+  const soma = (lista, fn) => lista.reduce((s, m) => s + (fn(m) || 0), 0);
+  const inp = (val, acao, w = 70, extra = '') => `<input type="text" style="width:${w}px;text-align:right" value="${esc(val)}" ${extra} onchange="${acao}">`;
+  const h = min => min == null || min === '' ? '' : fmtHoras(min);
+  const cols = b ? 10 : 9;
+  return `<div class="linha" style="margin-bottom:8px"><select class="fixo" style="width:auto" onchange="window._macroMolde=this.value;render()"><option value="">Todos os moldes (${todos.length})</option>${todos.map(x => `<option ${x === fm ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+    <span class="muted">Todos os campos são editáveis. Horas aceitam 12 · 12,5 · 12h30.</span></div>
+    <div class="rolagem"><table class="tab"><tr><th>Código</th><th>Molde</th><th>Processo</th><th class="num">Efetivo</th><th class="num">Horas previstas</th><th class="num">Horas realizadas${b ? '' : ' (média/barco)'}</th>${b ? '<th>Status</th>' : ''}<th class="num">Dias</th><th>Quem trabalhou</th><th></th></tr>
+    ${molde.map(mo => { const ms = itens.filter(m => m.molde === mo); return ms.map(m => { const x = hm[m.id]; const d = dados(m);
+      return `<tr>
+        <td>${b ? `<b>${esc(m.codigo)}</b>` : `<input type="text" style="width:62px" value="${esc(m.codigo)}" onchange="A.macroCampo('${m.id}','codigo',this.value)">`}</td>
+        <td>${b ? esc(m.molde) : `<input type="text" style="min-width:100px" value="${esc(m.molde)}" onchange="A.macroCampo('${m.id}','molde',this.value)">`}</td>
+        <td>${b ? esc(m.processo) : `<input type="text" style="min-width:170px" value="${esc(m.processo)}" onchange="A.macroCampo('${m.id}','processo',this.value)">`}</td>
+        <td class="num">${b ? inp(d.efetivo ?? '', `A.macroBarco('${barcoId}','${m.id}','efetivo',this.value)`, 54, `placeholder="${esc(m.efetivo ?? '')}"`) : inp(m.efetivo ?? '', `A.macroCampo('${m.id}','efetivo',this.value)`, 54)}</td>
+        <td class="num">${b ? inp(d.prev != null && d.prev !== '' ? h(d.prev) : '', `A.macroBarco('${barcoId}','${m.id}','prev',this.value)`, 70, `placeholder="${h(m.prev)}"`) : inp(h(m.prev), `A.macroCampo('${m.id}','prev',this.value)`)}</td>
+        <td class="num">${b ? inp(d.horas != null && d.horas !== '' ? h(d.horas) : '', `A.macroBarco('${barcoId}','${m.id}','horas',this.value)`, 70, `placeholder="${x ? fmtHoras(x.min) : ''}" title="Vazio = soma do quadro de horário"`) : `<b>${real(m) ? fmtHoras(real(m)) : ''}</b>`}
+          ${prev(m) && real(m) > prev(m) ? '<br><span class="alerta" style="font-size:11px">acima do previsto</span>' : ''}</td>
+        ${b ? `<td><select onchange="A.macroBarco('${barcoId}','${m.id}','status',this.value)">${STATUS_MACRO.map(s => `<option ${s === (d.status || 'Não iniciado') ? 'selected' : ''}>${s}</option>`).join('')}</select></td>` : ''}
+        <td class="num">${x ? x.dias.size : ''}</td>
+        <td class="muted">${x ? [...x.pessoas].map(cid => colab(cid)?.nome).filter(Boolean).join(', ') : ''}</td>
+        <td>${b ? '' : `<button class="x" onclick="A.macroDel('${m.id}')">×</button>`}</td></tr>`; }).join('')
+      + `<tr><td></td><td colspan="3" class="muted">Subtotal ${esc(mo)}</td><td class="num muted">${h(soma(ms, prev)) || ''}</td><td class="num">${soma(ms, real) ? fmtHoras(soma(ms, real)) : ''}</td><td colspan="${cols - 6}"></td></tr>`; }).join('')}
+    <tr><th colspan="4">Total${b ? ' do barco' : ''}${fm ? ' · ' + esc(fm) : ''}</th><th class="num">${fmtHoras(soma(itens.filter(m => molde.includes(m.molde)), prev))}</th><th class="num">${fmtHoras(soma(itens.filter(m => molde.includes(m.molde)), real))}</th><th colspan="${cols - 6}"></th></tr></table></div>`;
+}
 PAGINAS.controle = {
   titulo: 'Controle',
   render(id) {
@@ -653,6 +990,14 @@ PAGINAS.controle = {
         <div class="t-desc" style="grid-column:1/3">${(b.opcionais || []).map(o => `<span class="tag">${esc(o)}</span>`).join('')}</div>
         <div class="t-meta" style="grid-column:1/3"><span><span class="rot">Entrega prevista</span>${fmt(b.entrega)}</span><span><span class="rot">Peças</span>${pecasDoBarco(b).length}</span></div>
       </div></a>`; }).join('') : '<p class="muted">Nenhum barco cadastrado. Clique em “+ Novo barco”.</p>'}
+    </div>
+    <div class="secao"><h2>Mapeamento de macro-processos <span class="acoes"><button class="btn peq" onclick="A.publicarMapa()">Compartilhar link</button><button class="btn peq prim" onclick="A.macroNovo()">+ Processo</button></span></h2>
+      <div class="linha" style="margin-bottom:8px">
+        <label class="campo"><span>Data</span><input type="date" value="${S.macros ? S.macros.data : hoje()}" onchange="macros();S.macros.data=this.value;salvar()"></label>
+        <label class="campo"><span>Autor</span><input type="text" value="${esc(S.macros ? S.macros.autor : '')}" onchange="macros();S.macros.autor=this.value;salvar()"></label>
+      </div>
+      <p class="muted">Controle para o balanceamento inicial da linha: valores digitados aqui, independentes do quadro de horário. Homem-hora = efetivo × horas.</p>
+      ${tabelaMapeamento()}
     </div>
     <details class="secao"><summary>Material para 1 barco (planilha base)</summary>
       <div class="rolagem"><table class="tab"><tr><th>Material</th><th>Un.</th>${PECAS.map(p => `<th class="num">${p}</th>`).join('')}</tr>
@@ -693,6 +1038,11 @@ PAGINAS.controle = {
         <td>${statusPeca(p)}</td></tr>`; }).join('')}
       </table></div>
       <datalist id="resinas"><option value="Resina 52T-22"><option value="Resina AME6100"></datalist>
+    </div>
+
+    <div class="secao"><h2>Macro-processos deste barco · horas</h2>
+      <p class="muted">Lançadas no Quadro de horário (barco + macro-processo de cada colaborador no dia).</p>
+      ${tabelaMacros(id)}
     </div>
 
     <div class="secao"><h2>Colaboradores que trabalharam no barco</h2>
@@ -758,6 +1108,25 @@ const A = window.A = {
     if (v === 'Concluída') t.concluidaEm = t.concluidaEm || hoje(); else delete t.concluidaEm;
     salvar(); render(); if (v !== 'Concluída') toast('Atividade reaberta');
   },
+  tarefaCampo(id, k, v) {
+    const t = tarefa(id); if (!t) return;
+    if (k === 'status') return A.statusTarefa(id, v);
+    t[k] = k === 'titulo' ? (v || 'Atividade') : v;
+    if (k === 'inicio' && t.prazo && v && t.prazo < v) t.prazo = v; // fim nunca antes do início
+    if (k === 'prazo' && t.inicio && v && v < t.inicio) t.inicio = v;
+    salvar(); render();
+  },
+  tarefaColab(id, cid, on) {
+    if (!cid) return; const t = tarefa(id); const l = t.colaboradores = t.colaboradores || [];
+    if (on && !l.includes(cid)) l.push(cid); if (!on) t.colaboradores = l.filter(x => x !== cid);
+    salvar(); render();
+  },
+  novaLinhaTarefa() {
+    const g = window._ger || {};
+    S.tarefas.push({ id: uid(), tipo: 'atividade', titulo: 'Nova atividade', descricao: '', barcoId: g.b || '', dono: g.r || donoAgenda(), inicio: hoje(), prazo: hoje(), status: 'Aberta', critico: false, colaboradores: [] });
+    if (g.st && !['abertas', 'todas', 'Aberta'].includes(g.st)) g.st = 'abertas';
+    salvar(); render(); toast('Atividade criada: edite na tabela');
+  },
   critico(id) { const t = tarefa(id); t.critico = !t.critico; salvar(); render(); },
   excluirTarefa(id) { if (!confirm('Excluir esta atividade?')) return; S.tarefas = S.tarefas.filter(t => t.id !== id); salvar(); render(); },
   editarTarefa(id, barcoPadrao = '') {
@@ -801,6 +1170,68 @@ const A = window.A = {
     S.colaboradores.forEach(c => { const h = hd[c.id] = hd[c.id] || {}; if (h.falta) return; h.chegada ||= '07:30'; h.saidaAlmoco ||= '12:30'; h.retornoAlmoco ||= '13:30'; h.saida ||= '17:30'; });
     salvar(); render(); toast('Horário padrão aplicado (apague a chegada de quem faltou)');
   },
+  macroCampo(id, k, v) { const m = macroPorId(id); m[k] = k === 'efetivo' ? (v === '' ? '' : +String(v).replace(',', '.')) : (k === 'prev' || k === 'horas') ? lerHoras(v) : v; salvar(); render(); },
+  // valores próprios de um barco (vazio = usa o padrão do mapeamento / soma do quadro)
+  macroBarco(bid, mid, k, v) {
+    const b = barco(bid); const d = ((b.macros = b.macros || {})[mid] = b.macros[mid] || {});
+    if (k === 'status') d.status = v;
+    else if (k === 'efetivo') d.efetivo = String(v).trim() === '' ? '' : +String(v).replace(',', '.');
+    else { const min = lerHoras(v); d[k] = min == null ? '' : min; if (String(v).trim() && min == null) toast('Não entendi as horas: use 12, 12,5 ou 12h30'); }
+    salvar(); render();
+  },
+  macroNovo() { const its = macros(); const ult = its[its.length - 1]; its.push({ id: uid(), codigo: '', molde: ult ? ult.molde : '', processo: '', efetivo: '' }); salvar(); render(); },
+  macroDel(id) { if (!confirm('Remover este macro-processo do mapeamento?')) return; S.macros.itens = macros().filter(m => m.id !== id); salvar(); render(); },
+  horMacro(d, cid, v) {
+    const hd = S.horarios[d] = S.horarios[d] || {}; const h = hd[cid] = hd[cid] || {};
+    const [b, m] = v.split('|'); h.macroBarco = b || ''; h.macroId = m || ''; salvar(); render();
+  },
+  // publica uma cópia do mapeamento (só código, molde, processo, efetivo e horas) no site, para abrir pelo link
+  publicarMapa() {
+    const c = nuvemCfg();
+    if (!c) return toast('Configure a nuvem na tela inicial (Usar em vários computadores) para compartilhar o link.');
+    const repo = c.repoSite || SITE_REPO_PADRAO;
+    const link = `https://${c.dono.toLowerCase()}.github.io/${repo}/#mapa`;
+    abrirModal(`<h3>Compartilhar mapeamento de processos</h3>
+      <p class="muted">Publica uma cópia do mapeamento no site. <b>Qualquer pessoa com o link</b> vê a tabela (código, molde, processo, efetivo, horas e homem-hora), só para leitura. O resto do app continua bloqueado. Ao alterar o mapeamento, publique de novo para atualizar o link.</p>
+      <label class="campo"><span>Repositório do site</span><input type="text" id="mRepoSite" value="${esc(repo)}"></label>
+      <p class="muted">O token precisa ter permissão de escrita (Contents: Read and write) também nesse repositório.</p>
+      <label class="campo"><span>Link</span><input type="text" id="mLinkMapa" value="${esc(link)}" readonly onclick="this.select()"></label>
+      <div class="rodape-acoes"><button class="btn" onclick="fecharModal()">Fechar</button><button class="btn" onclick="navigator.clipboard.writeText($('#mLinkMapa').value).then(()=>toast('Link copiado'))">Copiar link</button><button class="btn prim" onclick="A._publicarMapa()">Publicar / atualizar</button></div>`);
+  },
+  async _publicarMapa() {
+    const c = { ...nuvemCfg() }; c.repoSite = val('mRepoSite') || SITE_REPO_PADRAO;
+    localStorage.setItem('euronav-nuvem', JSON.stringify(c));
+    const pub = { autor: S.macros?.autor || '', data: S.macros?.data || '', publicadoEm: new Date().toISOString(),
+      itens: macros().map(({ codigo, molde, processo, efetivo, horas }) => ({ codigo, molde, processo, efetivo, horas: horas || 0 })) };
+    const url = `https://api.github.com/repos/${c.dono}/${c.repoSite}/contents/mapeamento.json`;
+    try {
+      let sha = null; const g = await fetch(url + '?t=' + Date.now(), { headers: nuvemHdr(c), cache: 'no-store' });
+      if (g.ok) sha = (await g.json()).sha; else if (g.status !== 404) throw new Error('GitHub ' + g.status);
+      const r = await fetch(url, { method: 'PUT', headers: nuvemHdr(c), body: JSON.stringify({ message: 'Mapeamento de processos ' + new Date().toLocaleString('pt-BR'), content: base64Utf8(JSON.stringify(pub)), ...(sha ? { sha } : {}) }) });
+      if (!r.ok) throw new Error(r.status === 403 || r.status === 404 ? 'o token não tem acesso de escrita ao repositório do site' : 'GitHub ' + r.status);
+      toast('Mapeamento publicado. O link atualiza em cerca de 1 minuto.');
+    } catch (e) { toast('Não publicou: ' + e.message); }
+  },
+  repetirMacros(d) {
+    const ant = Object.keys(S.horarios).filter(k => k < d && Object.values(S.horarios[k]).some(h => h.macroId)).sort().pop();
+    if (!ant) return toast('Nenhum dia anterior com macro-processo lançado');
+    const hd = S.horarios[d] = S.horarios[d] || {}; let n = 0;
+    Object.entries(S.horarios[ant]).forEach(([cid, h]) => { if (!h.macroId) return; const x = hd[cid] = hd[cid] || {}; if (x.macroId || x.falta) return; x.macroBarco = h.macroBarco; x.macroId = h.macroId; n++; });
+    salvar(); render(); toast(`${n} processo(s) copiados de ${fmt(ant)}`);
+  },
+  async exportarHoras(mes) {
+    const [y, m] = mes.split('-').map(Number);
+    const rel = relatorioHoras(mes);
+    const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet(`Horas ${MESES[m - 1]}`);
+    ws.addRow([`RELATÓRIO DE HORAS TRABALHADAS · ${MESES[m - 1]} ${y}`]).font = { bold: true, size: 13 };
+    ws.addRow([]);
+    const cab = ws.addRow(['Funcionário', 'Função', 'Dias trabalhados', 'Faltas', 'Horas no mês', 'Horas (decimal)']); cab.font = { bold: true };
+    rel.forEach(r => ws.addRow([r.c.nome, r.c.funcao, r.dt, r.faltas, fmtHoras(r.min), Math.round(r.min / 6) / 10]));
+    const tot = rel.reduce((s, r) => s + r.min, 0);
+    ws.addRow(['TOTAL DA EQUIPE', '', '', '', fmtHoras(tot), Math.round(tot / 6) / 10]).font = { bold: true };
+    ws.columns = [{ width: 22 }, { width: 14 }, { width: 17 }, { width: 9 }, { width: 14 }, { width: 15 }];
+    baixar(new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `HORAS-${MESES[m - 1]}-${y}.xlsx`);
+  },
   gerenciarColab() {
     abrirModal(`<h3>Colaboradores</h3>
       <table class="tab">${S.colaboradores.map(c => `<tr><td><input type="text" value="${esc(c.nome)}" onchange="A._colab('${c.id}','nome',this.value)"></td>
@@ -821,9 +1252,17 @@ const A = window.A = {
       const txt = await file.text(); const sep = (txt.split('\n')[0].match(/;/g) || []).length >= 1 ? ';' : ',';
       linhas = txt.split(/\r?\n/).map(l => l.split(sep).map(c => c.replace(/^"|"$/g, '').trim()));
     } else {
+      // lê todas as abas (DIVERSOS, QUÍMICOS, FERRAMENTAS…) e junta as que têm o mesmo cabeçalho
       const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await file.arrayBuffer());
-      const ws = wb.worksheets[0];
-      ws.eachRow({ includeEmpty: false }, row => { const arr = []; row.eachCell({ includeEmpty: true }, (c, i) => arr[i - 1] = cellVal(c.value)); linhas.push(Array.from(arr, v => v ?? '')); });
+      let cab0 = null;
+      wb.worksheets.forEach(ws => {
+        const ls = [];
+        ws.eachRow({ includeEmpty: false }, row => { const arr = []; row.eachCell({ includeEmpty: true }, (c, i) => arr[i - 1] = cellVal(c.value)); ls.push(Array.from(arr, v => v ?? '')); });
+        const hi = ls.findIndex(l => l.some(c => /materia|descri|produto|item/i.test(c)));
+        if (hi < 0) return;
+        if (!cab0) { cab0 = ls[hi]; linhas.push(cab0); }
+        ls.slice(hi + 1).forEach(l => { if (!String(l[2] ?? '').trim()) l[2] = ws.name; linhas.push(l); });
+      });
     }
     linhas = linhas.filter(l => l.some(c => String(c).trim()));
     let hi = linhas.findIndex(l => l.some(c => /materia|descri|produto|item/i.test(c)) && l.some(c => /qtd|quant|saldo|estoque/i.test(c)));
@@ -831,8 +1270,8 @@ const A = window.A = {
     const cab = linhas[hi].map(String);
     const acha = re => cab.findIndex(c => re.test(c));
     let colNome = acha(/materia|descri|produto|item/i); if (colNome < 0) colNome = 0;
-    let colQtd = acha(/saldo|estoque|qtd|quant/i); if (colQtd < 0) colQtd = 1;
-    S.estoque = { arquivo: file.name, importadoEm: new Date().toISOString(), cabecalho: cab, linhas: linhas.slice(hi + 1), colNome, colQtd, colUnid: acha(/^(unid|und|un|um)\b/i) };
+    let colQtd = acha(/atual|saldo/i); if (colQtd < 0) colQtd = acha(/estoque|qtd|quant/i); if (colQtd < 0) colQtd = 1;
+    S.estoque = { arquivo: file.name, importadoEm: new Date().toISOString(), cabecalho: cab, linhas: linhas.slice(hi + 1).filter(l => String(l[colNome] ?? '').trim()), colNome, colQtd, colUnid: acha(/^(unid|und|un|um)\b/i) };
     salvar(); render(); toast('Planilha importada');
   },
   mapEst(k, v) { S.estoque[k] = +v; salvar(); render(); },
@@ -847,11 +1286,27 @@ const A = window.A = {
   // ---- engenharia ----
   abrirDoc(id) {
     const dc = S.docs.find(x => x.id === id);
-    // no servidor da empresa abre o PDF da pasta; fora dele (site) usa o link de nuvem, se houver
-    if (dc.arquivo && servidorOk) return window.open('lam/' + dc.arquivo.split('/').map(encodeURIComponent).join('/'), '_blank');
+    // na empresa abre o PDF da pasta; fora dela abre a cópia da nuvem (ou o link cadastrado)
+    if (dc.arquivo && (servidorOk || (lamNuvem || []).includes(dc.arquivo))) return abrirPdfLam(dc.arquivo);
     if (dc.link) return window.open(dc.link, '_blank');
-    if (dc.arquivo) return toast('Esse PDF está na pasta do computador da empresa. Cole um link (OneDrive/Drive) em "Editar legenda" para abrir de qualquer lugar.');
+    if (dc.arquivo) return abrirPdfLam(dc.arquivo);
     A.editarDoc(id);
+  },
+  async enviarLam() {
+    const c = nuvemCfg(); if (!c) return;
+    const falta = arquivosLam.filter(a => !a.soNuvem && !lamNuvem.includes(a.caminho));
+    let ok = 0;
+    for (const a of falta) {
+      toast(`Enviando ${ok + 1}/${falta.length}: ${a.nome}`);
+      try {
+        const buf = await (await fetch('lam/' + a.caminho.split('/').map(encodeURIComponent).join('/'))).arrayBuffer();
+        const r = await fetch(urlNuvemArq(c, a.caminho), { method: 'PUT', headers: nuvemHdr(c), body: JSON.stringify({ message: 'Plano de laminação: ' + a.nome, content: base64Bytes(buf) }) });
+        if (!r.ok) throw new Error('GitHub ' + r.status);
+        lamNuvem.push(a.caminho); ok++;
+      } catch (e) { toast(`Falhou em ${a.nome}: ${e.message}`); break; }
+    }
+    if (ok === falta.length) toast(`${ok} PDF(s) enviados: já abrem no site e no celular`);
+    render();
   },
   async editarDoc(id) {
     const dc = id ? S.docs.find(x => x.id === id) : { peca: '', arquivo: '', autor: '', revisao: '', data: '' };
@@ -944,10 +1399,10 @@ const A = window.A = {
       const n = await nuvemLer(c);
       if (n.versao && n.atualizadoEm > (S.atualizadoEm || '')) { S = n; salvarLocal(); toast('Dados da nuvem carregados'); }
       else { await nuvemGravar(c); toast('Dados deste aparelho enviados para a nuvem'); }
-      nuvemOk = true; fecharModal(); marcarSync(); render();
+      nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render();
     } catch (e) { toast('Não conectou: ' + e.message); }
   },
-  _semNuvem() { if (!confirm('Desligar a nuvem neste aparelho? Os dados continuam aqui e no GitHub.')) return; localStorage.removeItem('euronav-nuvem'); nuvemOk = null; fecharModal(); marcarSync(); render(); },
+  _semNuvem() { if (!confirm('Desligar a nuvem neste aparelho? Os dados continuam aqui e no GitHub.')) return; localStorage.removeItem('euronav-nuvem'); nuvemOk = null; arquivosLam = null; fecharModal(); marcarSync(); render(); },
 
   // ---- exemplo ----
   exemplo() {
@@ -1052,7 +1507,7 @@ async function gerarXLSX(d, soBuffer = false) {
     else { c.setAttribute('t', 'inlineStr'); const is = el('is'), t = el('t'); t.setAttribute('xml:space', 'preserve'); t.textContent = String(v); is.appendChild(t); c.appendChild(is); }
   }
   const dt = serialExcel;
-  set('K3', D.codigo); set('K5', dt(d)); set('F4', S.config.projeto); set('E7', D.r.responsavel); set('E65', D.r.responsavel, 'E7');
+  set('K3', D.codigo); set('K5', dt(d)); set('F4', S.config.projeto); set('E7', D.r.responsavel);
   for (let i = 0; i < 11; i++) {
     const a = D.atividades[i], row = 14 + i;
     set('C' + row, a ? a.texto : null); set('I' + row, a && a.inicio ? dt(a.inicio) : (a ? '-' : null));

@@ -1,5 +1,5 @@
-﻿// Service worker: deixa o app abrir offline (dados ficam no aparelho e sincronizam quando o servidor responder)
-const CACHE = 'euronav-v3';
+// Service worker: deixa o app abrir offline (dados ficam no aparelho e sincronizam quando o servidor responder)
+const CACHE = 'euronav-v5';
 const ARQUIVOS = ['./', './index.html', './styles.css', './app.js', './assets.js', './manifest.webmanifest',
   './img/logo.png', './img/icon-192.png', './img/icon-512.png', './modelos/MODELO_RDO.xlsx'];
 
@@ -11,7 +11,7 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.pathname.includes('/api/') || url.pathname.includes('/lam/')) return;
+  if (e.request.method !== 'GET' || url.pathname.includes('/api/') || url.pathname.includes('/lam/') || url.pathname.includes('/importacao/') || url.pathname.endsWith('mapeamento.json')) return;
   if (url.origin !== location.origin && !url.hostname.includes('jsdelivr') && !url.hostname.includes('fonts.g')) return; // GitHub API etc. passam direto
   // rede primeiro, cache como reserva
   e.respondWith(
