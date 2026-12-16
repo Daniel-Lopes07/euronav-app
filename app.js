@@ -87,6 +87,8 @@ function padrao() {
 
 // ---------- persistência / sincronização ----------
 let S, servidorOk = false, nuvemOk = null, timerSalvar, timerNuvem, nuvemSha = null;
+// carimbo (atualizadoEm) da última cópia da nuvem que este aparelho leu ou gravou: serve para notar quando outro aparelho gravou depois
+let nuvemVisto = null;
 
 // ---- nuvem: arquivo db.json num repositório PRIVADO do GitHub (o token fica só neste aparelho) ----
 const nuvemCfg = () => { try { return JSON.parse(localStorage.getItem('euronav-nuvem') || 'null'); } catch { return null; } };
@@ -111,10 +113,21 @@ function base64Utf8(txt) {
 }
 async function nuvemGravar(c) {
   const corpo = sha => JSON.stringify({ message: 'App EURONAV: dados ' + new Date().toLocaleString('pt-BR'), content: base64Utf8(JSON.stringify(S)), ...(sha ? { sha } : {}) });
+  const enviado = S.atualizadoEm;
   let r = await fetch(nuvemUrl(c), { method: 'PUT', headers: nuvemHdr(c), body: corpo(nuvemSha) });
-  if (r.status === 409 || r.status === 422) { nuvemSha = await nuvemSha_(c); r = await fetch(nuvemUrl(c), { method: 'PUT', headers: nuvemHdr(c), body: corpo(nuvemSha) }); }
+  if (r.status === 409 || r.status === 422) {
+    // a nuvem mudou desde a última leitura: se outro aparelho gravou dados depois, não sobrescreve (a cópia daqui fica guardada como segurança)
+    const n = await nuvemLer(c);
+    if (n.versao && volume(n) > 0 && n.atualizadoEm !== nuvemVisto && n.atualizadoEm !== enviado) {
+      try { localStorage.setItem('euronav-db-conflito', JSON.stringify(S)); } catch { }
+      S = n; nuvemSha = await nuvemSha_(c); nuvemVisto = n.atualizadoEm; salvarLocal(); render();
+      toast('Os dados foram alterados em outro aparelho: carreguei a versão da nuvem. A sua última alteração ficou guardada neste aparelho.');
+      return;
+    }
+    nuvemSha = await nuvemSha_(c); r = await fetch(nuvemUrl(c), { method: 'PUT', headers: nuvemHdr(c), body: corpo(nuvemSha) });
+  }
   if (!r.ok) throw new Error('GitHub ' + r.status);
-  nuvemSha = (await r.json()).content.sha;
+  nuvemSha = (await r.json()).content.sha; nuvemVisto = enviado;
 }
 
 // quantidade de dados de uma cópia: uma cópia vazia (aparelho novo, site recém-configurado) nunca apaga uma com dados
@@ -129,7 +142,7 @@ async function carregar() {
     if (r.ok && (r.headers.get('content-type') || '').includes('json')) { fontes.push(await r.json()); servidorOk = true; }
   } catch { }
   const c = nuvemCfg();
-  if (c) { try { nuvemSha = await nuvemSha_(c); fontes.push(await nuvemLer(c)); nuvemOk = true; } catch (e) { console.warn(e); nuvemOk = false; } }
+  if (c) { try { nuvemSha = await nuvemSha_(c); const n = await nuvemLer(c); nuvemVisto = n.atualizadoEm || null; fontes.push(n); nuvemOk = true; } catch (e) { console.warn(e); nuvemOk = false; } }
   // fica com a cópia mais recente entre aparelho, servidor local e nuvem
   let validas = [local, ...fontes].filter(x => x && x.versao);
   if (validas.some(x => volume(x) > 0)) validas = validas.filter(x => volume(x) > 0);
@@ -144,7 +157,7 @@ async function carregar() {
 }
 // Histórico (RDOs de 2026, colaboradores, ponto e estoque) gerado das planilhas da empresa.
 // Só existe no computador da empresa (pasta importacao/); entra uma vez e não apaga nada já lançado.
-const PACOTES_IMPORTACAO = ['historico-2026.json', 'estoque-lm.json'];
+const PACOTES_IMPORTACAO = ['historico-2026.json', 'estoque-lm.json', 'recuperacao-2026-12-16.json'];
 async function importarHistorico() { for (const p of PACOTES_IMPORTACAO) await importarPacote(p); }
 async function importarPacote(arq) {
   let h;
@@ -155,6 +168,7 @@ async function importarPacote(arq) {
   } catch { return; }
   S.importados = S.importados || [];
   if (!h.id || S.importados.includes(h.id)) return;
+  if (h.tipo === 'recuperacao') { recuperar(h); S.importados.push(h.id); salvar(); return; }
   if (!h.rdos) { // pacote só de estoque
     if (h.estoque && (!S.estoque || (S.estoque.importadoEm || '') < h.estoque.importadoEm)) { S.estoque = h.estoque; window._estF = null; }
     S.importados.push(h.id); salvar();
@@ -184,7 +198,24 @@ async function importarPacote(arq) {
   salvar();
   setTimeout(() => toast(`Histórico 2026 carregado: ${nr} RDOs, ${S.colaboradores.length} colaboradores, ${nh} pontos e estoque`), 600);
 }
-function salvarLocal() {
+// recuperação: devolve o que foi lançado à mão e se perdeu (RDOs, ponto, tarefas, horas do mapeamento) sem apagar nada atual
+function recuperar(h) {
+  const porNome = n => S.colaboradores.find(c => norm(c.nome) === norm(n));
+  let nr = 0, nh = 0, nt = 0, nm = 0;
+  Object.entries(h.rdos || {}).forEach(([d, r]) => { if (!S.rdos[d]) { S.rdos[d] = r; nr++; } });
+  Object.entries(h.horarios || {}).forEach(([d, pessoas]) => {
+    const hd = S.horarios[d] = S.horarios[d] || {};
+    Object.entries(pessoas).forEach(([nome, reg]) => { const c = porNome(nome); if (!c) return;
+      if (!hd[c.id] || hd[c.id].origem === 'RDO') { hd[c.id] = { ...reg, tarefaId: '' }; nh++; } });
+  });
+  (h.tarefas || []).forEach(t => { if (S.tarefas.some(x => x.titulo === t.titulo && x.inicio === t.inicio)) return;
+    const { colabNomes, ...resto } = t; S.tarefas.push({ ...resto, colaboradores: (colabNomes || []).map(n => porNome(n)?.id).filter(Boolean) }); nt++; });
+  macros().forEach(m => { const o = (h.macros || {})[m.codigo]; if (!o) return;
+    if (!m.horas && o.horas) { m.horas = o.horas; nm++; } if ((m.prev == null || m.prev === '') && o.prev) m.prev = o.prev; if ((m.efetivo === '' || m.efetivo == null) && o.efetivo !== '') m.efetivo = o.efetivo; });
+  if (h.macrosAutor && !S.macros.autor) S.macros.autor = h.macrosAutor;
+  (h.responsaveis || []).forEach(n => { if (!S.responsaveis.some(x => norm(x) === norm(n))) S.responsaveis.push(n); });
+  setTimeout(() => toast(`Recuperado: ${nr} RDOs, ${nh} horários, ${nt} tarefas e ${nm} horas do mapeamento`), 1200);
+}function salvarLocal() {
   try { localStorage.setItem('euronav-db', JSON.stringify(S)); }
   catch { // cota do aparelho cheia (fotos): guarda sem imagens; servidor/nuvem ficam com a cópia completa
     try { const leve = { ...S, rdos: Object.fromEntries(Object.entries(S.rdos).map(([k, r]) => [k, { ...r, imagens: [] }])) }; localStorage.setItem('euronav-db', JSON.stringify(leve)); } catch { }
@@ -213,7 +244,7 @@ document.addEventListener('visibilitychange', async () => {
   const c = nuvemCfg(); if (document.hidden || !c || !S) return;
   try {
     const n = await nuvemLer(c);
-    if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > S.atualizadoEm)) { S = n; nuvemSha = await nuvemSha_(c); salvarLocal(); render(); toast('Atualizado com a nuvem'); }
+    if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > S.atualizadoEm)) { S = n; nuvemSha = await nuvemSha_(c); nuvemVisto = n.atualizadoEm; salvarLocal(); render(); toast('Atualizado com a nuvem'); }
   } catch { }
 });
 function marcarSync() {
@@ -1426,7 +1457,7 @@ const A = window.A = {
       localStorage.setItem('euronav-nuvem', JSON.stringify(c));
       nuvemSha = await nuvemSha_(c);
       const n = await nuvemLer(c);
-      if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > (S.atualizadoEm || ''))) { S = n; salvarLocal(); toast('Dados da nuvem carregados'); }
+      if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > (S.atualizadoEm || ''))) { S = n; nuvemVisto = n.atualizadoEm; salvarLocal(); toast('Dados da nuvem carregados'); }
       else { S.atualizadoEm = new Date().toISOString(); salvarLocal(); enviarServidor(); await nuvemGravar(c); toast('Dados deste aparelho enviados para a nuvem'); } // carimbo novo: passa a ser a cópia mais recente nos outros aparelhos
       nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render();
     } catch (e) { toast('Não conectou: ' + e.message); }
