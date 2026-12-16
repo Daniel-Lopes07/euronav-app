@@ -687,21 +687,19 @@ PAGINAS.horario = {
     <div class="secao"><div class="linha">
       <label class="campo"><span>Data</span><input type="date" value="${d}" onchange="location.hash='#horario?d='+this.value"></label>
       <button class="btn fixo" onclick="A.horPadrao('${d}')">Preencher horário padrão</button>
-      <button class="btn fixo" onclick="A.repetirMacros('${d}')">Repetir processos do dia anterior</button>
       <button class="btn fixo" onclick="A.gerenciarColab()">Colaboradores</button>
       <a class="btn fixo" href="#rdo?d=${d}">Ir para o RDO</a>
     </div></div>
 
     <div class="secao"><h2>Ponto do dia · ${NOMES_DIA[dow(d)]} ${fmt(d)}${(() => { const oc = S.colaboradores.length - colabsDoPonto(d).length; return oc ? `<span class="acoes"><label class="muted" style="font-size:13px;font-weight:normal"><input type="checkbox" ${window._pontoTodos ? 'checked' : ''} onchange="window._pontoTodos=this.checked;render()"> mostrar também ${oc} sem presença no mês atual e no anterior</label></span>` : ''; })()}</h2>
-      <div class="rolagem"><table class="tab hor"><tr><th>Colaborador</th><th>Falta</th><th>Chegada</th><th>Saída almoço</th><th>Retorno almoço</th><th>Saída</th><th>Horas</th><th>Atividade planejada (cronograma)</th><th>Macro-processo (controle)</th></tr>
+      <div class="rolagem"><table class="tab hor"><tr><th>Colaborador</th><th>Falta</th><th>Chegada</th><th>Saída almoço</th><th>Retorno almoço</th><th>Saída</th><th>Horas</th><th>Atividade planejada (cronograma)</th></tr>
       ${(window._pontoTodos ? S.colaboradores : colabsDoPonto(d)).map(c => { const h = hd[c.id] || {}; const f = k => `<td><input type="time" ${h.falta ? 'disabled' : ''} value="${h[k] || ''}" onchange="A.hor('${d}','${c.id}','${k}',this.value)"></td>`; return `<tr ${h.falta ? 'style="background:#fdecea"' : ''}>
         <td><b>${esc(c.nome)}</b><br><span class="muted">${esc(c.funcao)}</span></td>
         <td><label style="white-space:nowrap"><input type="checkbox" ${h.falta ? 'checked' : ''} onchange="A.falta('${d}','${c.id}',this.checked)"> Falta</label>
           ${h.falta ? `<input type="text" placeholder="motivo" value="${esc(h.motivo || '')}" style="margin-top:4px;min-width:110px" onchange="A.hor('${d}','${c.id}','motivo',this.value)">` : ''}</td>
         ${f('chegada')}${f('saidaAlmoco')}${f('retornoAlmoco')}${f('saida')}
         <td>${h.falta ? '<span class="alerta">falta</span>' : horasTrab(h)}</td>
-        <td><select onchange="A.hor('${d}','${c.id}','tarefaId',this.value)"><option value="">—</option>${ativas.map(t => `<option value="${t.id}" ${(h.tarefaId || (h.falta ? '' : (ativas.find(x => (x.colaboradores || []).includes(c.id)) || {}).id)) === t.id ? 'selected' : ''}>${esc(t.titulo)}${barco(t.barcoId) ? ' · ' + esc(barco(t.barcoId).inscricao) : ''}</option>`).join('')}</select></td>
-        <td><select style="min-width:180px" onchange="A.horMacro('${d}','${c.id}',this.value)">${opcoesMacro(h)}</select></td></tr>`; }).join('')}
+        <td><select onchange="A.hor('${d}','${c.id}','tarefaId',this.value)"><option value="">—</option>${ativas.map(t => `<option value="${t.id}" ${(h.tarefaId || (h.falta ? '' : (ativas.find(x => (x.colaboradores || []).includes(c.id)) || {}).id)) === t.id ? 'selected' : ''}>${esc(t.titulo)}${barco(t.barcoId) ? ' · ' + esc(barco(t.barcoId).inscricao) : ''}</option>`).join('')}</select></td></tr>`; }).join('')}
       </table></div>
     </div>
 
@@ -998,7 +996,7 @@ function tabelaMapeamento() {
         <td>${b ? esc(m.processo) : `<input type="text" style="min-width:170px" value="${esc(m.processo)}" onchange="A.macroCampo('${m.id}','processo',this.value)">`}</td>
         <td class="num">${b ? inp(d.efetivo ?? '', `A.macroBarco('${barcoId}','${m.id}','efetivo',this.value)`, 54, `placeholder="${esc(m.efetivo ?? '')}"`) : inp(m.efetivo ?? '', `A.macroCampo('${m.id}','efetivo',this.value)`, 54)}</td>
         <td class="num">${b ? inp(d.prev != null && d.prev !== '' ? h(d.prev) : '', `A.macroBarco('${barcoId}','${m.id}','prev',this.value)`, 70, `placeholder="${h(m.prev)}"`) : inp(h(m.prev), `A.macroCampo('${m.id}','prev',this.value)`)}</td>
-        <td class="num">${b ? inp(d.horas != null && d.horas !== '' ? h(d.horas) : '', `A.macroBarco('${barcoId}','${m.id}','horas',this.value)`, 70, `placeholder="${x ? fmtHoras(x.min) : ''}" title="Vazio = soma do quadro de horário"`) : `<b>${real(m) ? fmtHoras(real(m)) : ''}</b>`}
+        <td class="num">${b ? inp(d.horas != null && d.horas !== '' ? h(d.horas) : '', `A.macroBarco('${barcoId}','${m.id}','horas',this.value)`, 70, `placeholder="${x ? fmtHoras(x.min) : ''}" title="Horas realizadas neste barco"`) : `<b>${real(m) ? fmtHoras(real(m)) : ''}</b>`}
           ${prev(m) && real(m) > prev(m) ? '<br><span class="alerta" style="font-size:11px">acima do previsto</span>' : ''}</td>
         ${b ? `<td><select onchange="A.macroBarco('${barcoId}','${m.id}','status',this.value)">${STATUS_MACRO.map(s => `<option ${s === (d.status || 'Não iniciado') ? 'selected' : ''}>${s}</option>`).join('')}</select></td>` : ''}
         <td class="num">${x ? x.dias.size : ''}</td>
@@ -1070,7 +1068,7 @@ PAGINAS.controle = {
     </div>
 
     <div class="secao"><h2>Macro-processos deste barco · horas</h2>
-      <p class="muted">Lançadas no Quadro de horário (barco + macro-processo de cada colaborador no dia).</p>
+      <p class="muted">Digite aqui o efetivo, as horas previstas, as horas realizadas e o status de cada processo deste barco.</p>
       ${tabelaMacros(id)}
     </div>
 
