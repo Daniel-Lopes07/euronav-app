@@ -8,12 +8,12 @@ App web (PWA) com 6 módulos: RDO´s, Cronograma (agenda pessoal), Quadro de hor
 
 ## Acesso
 - **Acesso completo:** no computador da empresa (servidor local) ou no aparelho em que a chave da nuvem foi informada (tela de acesso › "Sou o responsável pelo app").
-- **Quem recebe o link** `.../#mapa` vê apenas o mapeamento de macro-processos publicado, somente leitura. Todo o resto aparece como "Acesso restrito".
-- Para atualizar o link: aba Controle › Mapeamento › **Compartilhar link** › Publicar / atualizar. Grava só a tabela do mapeamento (`mapeamento.json`) no repositório do site; nenhum outro dado sai do repositório privado.
+- **Sem a chave**, o site mostra só a tela "Acesso restrito". Por enquanto o app é só do responsável.
+- **Link do mapeamento (`.../#mapa`), desligado por enquanto.** Para liberar no futuro: em `app.js`, troque `MAPA_COMPARTILHADO` para `true`; depois, em Controle › Mapeamento › **Compartilhar link**, publique. Isso grava só a tabela do mapeamento (`mapeamento.json`) no repositório do site; nenhum outro dado sai do repositório privado.
 
 ## Dados entre computadores (nuvem)
 Os dados ficam no arquivo `db.json` de um repositório **privado** do GitHub (ex.: `euronav-dados`).
-1. Gere um *fine-grained token* com permissão **Contents: Read and write** no repositório de dados (e no repositório do site, para publicar o link do mapeamento).
+1. Gere um *fine-grained token* com permissão **Contents: Read and write** só no repositório de dados (se um dia ligar o link do mapeamento, inclua também o repositório do site).
 2. No app, informe usuário, repositório e token. Faça isso uma vez em cada aparelho. O token fica só nesse aparelho.
 
 Quando você volta para a aba do app, ele busca o que foi lançado no outro computador. Evite editar nos dois ao mesmo tempo: vale a última gravação.

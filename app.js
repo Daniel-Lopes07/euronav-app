@@ -266,17 +266,20 @@ const icone = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 
 // ---------- roteamento ----------
 const PAGINAS = {};
+// Link do mapeamento (#mapa) para quem não tem a chave. Desligado: por enquanto o app é só do responsável.
+// Para liberar o link no futuro, troque para true e publique o mapeamento em Controle › Compartilhar link.
+const MAPA_COMPARTILHADO = false;
 function rota() {
   const h = location.hash.slice(1) || 'home';
   const [caminho, qs] = h.split('?');
   const [pag, id] = caminho.split('/');
   const q = Object.fromEntries(new URLSearchParams(qs || ''));
   // acesso: completo só no computador da empresa (servidor local) ou no aparelho com a chave da nuvem.
-  // Quem recebe o link vê apenas o mapeamento de processos publicado (#mapa).
+  // Sem a chave, tudo fica bloqueado (o #mapa só abre para visitantes se MAPA_COMPARTILHADO = true).
   let P = PAGINAS[pag] || PAGINAS.home;
-  if (P !== PAGINAS.mapa && !acessoTotal()) P = PAGINAS.bloqueado;
+  if (!acessoTotal() && !(MAPA_COMPARTILHADO && P === PAGINAS.mapa)) P = PAGINAS.bloqueado;
   document.body.classList.toggle('visitante', !acessoTotal());
-  $('#btnVoltar').hidden = P === PAGINAS.home;
+  $('#btnVoltar').hidden = P === PAGINAS.home || P === PAGINAS.bloqueado;
   $('#tituloPagina').textContent = P.titulo;
   P.render(id, q);
   window.scrollTo(0, 0);
@@ -289,9 +292,9 @@ PAGINAS.bloqueado = {
   render() {
     $('#app').innerHTML = `<div class="secao" style="max-width:520px;margin:30px auto;text-align:center">
       <h2 style="justify-content:center">Acesso restrito</h2>
-      <p class="muted">Este aplicativo é de uso interno da EURONAV. Se você recebeu um link do mapeamento de processos, abra o link completo que foi enviado.</p>
-      <p><a class="btn prim" href="#mapa">Ver mapeamento de processos</a></p>
-      <details style="margin-top:18px;text-align:left"><summary class="muted">Sou o responsável pelo app</summary>
+      <p class="muted">Este aplicativo é de uso interno da EURONAV e está liberado só para o responsável.</p>
+      ${MAPA_COMPARTILHADO ? '<p class="muted">Se você recebeu um link do mapeamento de processos, abra o link completo que foi enviado.</p><p><a class="btn prim" href="#mapa">Ver mapeamento de processos</a></p>' : ''}
+      <details ${MAPA_COMPARTILHADO ? '' : 'open'} style="margin-top:18px;text-align:left"><summary class="muted">Sou o responsável pelo app</summary>
         <p class="muted">Informe a chave de acesso (usuário, repositório de dados e token do GitHub) para liberar o app neste aparelho.</p>
         <button class="btn" onclick="A.configNuvem()">Liberar acesso neste aparelho</button></details>
     </div>`;
@@ -991,7 +994,7 @@ PAGINAS.controle = {
         <div class="t-meta" style="grid-column:1/3"><span><span class="rot">Entrega prevista</span>${fmt(b.entrega)}</span><span><span class="rot">Peças</span>${pecasDoBarco(b).length}</span></div>
       </div></a>`; }).join('') : '<p class="muted">Nenhum barco cadastrado. Clique em “+ Novo barco”.</p>'}
     </div>
-    <div class="secao"><h2>Mapeamento de macro-processos <span class="acoes"><button class="btn peq" onclick="A.publicarMapa()">Compartilhar link</button><button class="btn peq prim" onclick="A.macroNovo()">+ Processo</button></span></h2>
+    <div class="secao"><h2>Mapeamento de macro-processos <span class="acoes">${MAPA_COMPARTILHADO ? '<button class="btn peq" onclick="A.publicarMapa()">Compartilhar link</button>' : ''}<button class="btn peq prim" onclick="A.macroNovo()">+ Processo</button></span></h2>
       <div class="linha" style="margin-bottom:8px">
         <label class="campo"><span>Data</span><input type="date" value="${S.macros ? S.macros.data : hoje()}" onchange="macros();S.macros.data=this.value;salvar()"></label>
         <label class="campo"><span>Autor</span><input type="text" value="${esc(S.macros ? S.macros.autor : '')}" onchange="macros();S.macros.autor=this.value;salvar()"></label>
@@ -1187,6 +1190,7 @@ const A = window.A = {
   },
   // publica uma cópia do mapeamento (só código, molde, processo, efetivo e horas) no site, para abrir pelo link
   publicarMapa() {
+    if (!MAPA_COMPARTILHADO) return toast('O compartilhamento do mapeamento está desligado: por enquanto o app é só seu.');
     const c = nuvemCfg();
     if (!c) return toast('Configure a nuvem na tela inicial (Usar em vários computadores) para compartilhar o link.');
     const repo = c.repoSite || SITE_REPO_PADRAO;
