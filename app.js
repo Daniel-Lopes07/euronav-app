@@ -118,7 +118,8 @@ async function nuvemGravar(c) {
 }
 
 // quantidade de dados de uma cópia: uma cópia vazia (aparelho novo, site recém-configurado) nunca apaga uma com dados
-const volume = s => s && s.versao ? Object.keys(s.rdos || {}).length + (s.colaboradores || []).length + (s.tarefas || []).length + (s.barcos || []).length + Object.keys(s.horarios || {}).length : 0;
+// conta RDOs, colaboradores e dias do quadro de horário com alguém registrado (barco/atividades de exemplo não contam)
+const volume = s => s && s.versao ? Object.keys(s.rdos || {}).length + (s.colaboradores || []).length + Object.values(s.horarios || {}).filter(d => d && Object.keys(d).length).length : 0;
 const vazia = (s, outra) => volume(s) === 0 && volume(outra) > 0;
 async function carregar() {
   let local = null;
