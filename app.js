@@ -117,6 +117,9 @@ async function nuvemGravar(c) {
   nuvemSha = (await r.json()).content.sha;
 }
 
+// quantidade de dados de uma cópia: uma cópia vazia (aparelho novo, site recém-configurado) nunca apaga uma com dados
+const volume = s => s && s.versao ? Object.keys(s.rdos || {}).length + (s.colaboradores || []).length + (s.tarefas || []).length + (s.barcos || []).length + Object.keys(s.horarios || {}).length : 0;
+const vazia = (s, outra) => volume(s) === 0 && volume(outra) > 0;
 async function carregar() {
   let local = null;
   try { local = JSON.parse(localStorage.getItem('euronav-db') || 'null'); } catch { }
@@ -128,9 +131,10 @@ async function carregar() {
   const c = nuvemCfg();
   if (c) { try { nuvemSha = await nuvemSha_(c); fontes.push(await nuvemLer(c)); nuvemOk = true; } catch (e) { console.warn(e); nuvemOk = false; } }
   // fica com a cópia mais recente entre aparelho, servidor local e nuvem
-  const validas = [local, ...fontes].filter(x => x && x.versao);
+  let validas = [local, ...fontes].filter(x => x && x.versao);
+  if (validas.some(x => volume(x) > 0)) validas = validas.filter(x => volume(x) > 0);
   S = validas.sort((a, b) => (b.atualizadoEm || '').localeCompare(a.atualizadoEm || ''))[0] || padrao();
-  if (fontes.some(f => !f.versao || f.atualizadoEm < S.atualizadoEm) || (local && local.atualizadoEm < S.atualizadoEm)) { salvarLocal(); enviar(); }
+  if (fontes.some(f => !f.versao || f.atualizadoEm !== S.atualizadoEm) || (local && local.atualizadoEm !== S.atualizadoEm)) { salvarLocal(); enviar(); }
   // a agenda pessoal fica fixa no primeiro responsável cadastrado (gravado nos dados)
   if (!S.config.donoAgenda && S.responsaveis[0]) { S.config.donoAgenda = S.responsaveis[0]; salvarLocal(); }
   S.tarefas.forEach(t => { if (t.tipo === 'macro' && !t.dono) t.dono = donoAgenda(); });
@@ -208,7 +212,7 @@ document.addEventListener('visibilitychange', async () => {
   const c = nuvemCfg(); if (document.hidden || !c || !S) return;
   try {
     const n = await nuvemLer(c);
-    if (n.versao && n.atualizadoEm > S.atualizadoEm) { S = n; nuvemSha = await nuvemSha_(c); salvarLocal(); render(); toast('Atualizado com a nuvem'); }
+    if (n.versao && n.atualizadoEm > S.atualizadoEm && !vazia(n, S)) { S = n; nuvemSha = await nuvemSha_(c); salvarLocal(); render(); toast('Atualizado com a nuvem'); }
   } catch { }
 });
 function marcarSync() {
@@ -266,20 +270,17 @@ const icone = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 
 // ---------- roteamento ----------
 const PAGINAS = {};
-// Link do mapeamento (#mapa) para quem não tem a chave. Desligado: por enquanto o app é só do responsável.
-// Para liberar o link no futuro, troque para true e publique o mapeamento em Controle › Compartilhar link.
-const MAPA_COMPARTILHADO = false;
 function rota() {
   const h = location.hash.slice(1) || 'home';
   const [caminho, qs] = h.split('?');
   const [pag, id] = caminho.split('/');
   const q = Object.fromEntries(new URLSearchParams(qs || ''));
   // acesso: completo só no computador da empresa (servidor local) ou no aparelho com a chave da nuvem.
-  // Sem a chave, tudo fica bloqueado (o #mapa só abre para visitantes se MAPA_COMPARTILHADO = true).
+  // Quem recebe o link vê apenas o mapeamento de processos publicado (#mapa).
   let P = PAGINAS[pag] || PAGINAS.home;
   if (!acessoTotal() && !(MAPA_COMPARTILHADO && P === PAGINAS.mapa)) P = PAGINAS.bloqueado;
   document.body.classList.toggle('visitante', !acessoTotal());
-  $('#btnVoltar').hidden = P === PAGINAS.home || P === PAGINAS.bloqueado;
+  $('#btnVoltar').hidden = P === PAGINAS.home;
   $('#tituloPagina').textContent = P.titulo;
   P.render(id, q);
   window.scrollTo(0, 0);
@@ -290,10 +291,11 @@ const acessoTotal = () => servidorOk || !!nuvemCfg() || location.protocol === 'f
 PAGINAS.bloqueado = {
   titulo: 'Acesso restrito',
   render() {
+    $('#btnVoltar').hidden = true;
     $('#app').innerHTML = `<div class="secao" style="max-width:520px;margin:30px auto;text-align:center">
       <h2 style="justify-content:center">Acesso restrito</h2>
-      <p class="muted">Este aplicativo é de uso interno da EURONAV e está liberado só para o responsável.</p>
-      ${MAPA_COMPARTILHADO ? '<p class="muted">Se você recebeu um link do mapeamento de processos, abra o link completo que foi enviado.</p><p><a class="btn prim" href="#mapa">Ver mapeamento de processos</a></p>' : ''}
+      <p class="muted">Este aplicativo é de uso interno da EURONAV${MAPA_COMPARTILHADO ? '. Se você recebeu um link do mapeamento de processos, abra o link completo que foi enviado.' : ' e está liberado só para o responsável.'}</p>
+      ${MAPA_COMPARTILHADO ? '<p><a class="btn prim" href="#mapa">Ver mapeamento de processos</a></p>' : ''}
       <details ${MAPA_COMPARTILHADO ? '' : 'open'} style="margin-top:18px;text-align:left"><summary class="muted">Sou o responsável pelo app</summary>
         <p class="muted">Informe a chave de acesso (usuário, repositório de dados e token do GitHub) para liberar o app neste aparelho.</p>
         <button class="btn" onclick="A.configNuvem()">Liberar acesso neste aparelho</button></details>
@@ -303,6 +305,7 @@ PAGINAS.bloqueado = {
 
 // ---- mapeamento compartilhado (somente leitura) ----
 const SITE_REPO_PADRAO = 'euronav-app';
+const MAPA_COMPARTILHADO = false; // link #mapa desligado: por enquanto o app é só do responsável
 function htmlMapeamento(itens, fm, onFiltro) {
   const todos = [...new Set(itens.map(m => m.molde))];
   const moldes = fm ? todos.filter(x => x === fm) : todos;
@@ -1190,7 +1193,7 @@ const A = window.A = {
   },
   // publica uma cópia do mapeamento (só código, molde, processo, efetivo e horas) no site, para abrir pelo link
   publicarMapa() {
-    if (!MAPA_COMPARTILHADO) return toast('O compartilhamento do mapeamento está desligado: por enquanto o app é só seu.');
+    if (!MAPA_COMPARTILHADO) return;
     const c = nuvemCfg();
     if (!c) return toast('Configure a nuvem na tela inicial (Usar em vários computadores) para compartilhar o link.');
     const repo = c.repoSite || SITE_REPO_PADRAO;
@@ -1401,8 +1404,8 @@ const A = window.A = {
       localStorage.setItem('euronav-nuvem', JSON.stringify(c));
       nuvemSha = await nuvemSha_(c);
       const n = await nuvemLer(c);
-      if (n.versao && n.atualizadoEm > (S.atualizadoEm || '')) { S = n; salvarLocal(); toast('Dados da nuvem carregados'); }
-      else { await nuvemGravar(c); toast('Dados deste aparelho enviados para a nuvem'); }
+      if (n.versao && n.atualizadoEm > (S.atualizadoEm || '') && !vazia(n, S)) { S = n; salvarLocal(); toast('Dados da nuvem carregados'); }
+      else { S.atualizadoEm = new Date().toISOString(); salvarLocal(); enviarServidor(); await nuvemGravar(c); toast('Dados deste aparelho enviados para a nuvem'); } // carimbo novo: passa a ser a cópia mais recente nos outros aparelhos
       nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render();
     } catch (e) { toast('Não conectou: ' + e.message); }
   },

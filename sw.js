@@ -1,5 +1,5 @@
 // Service worker: deixa o app abrir offline (dados ficam no aparelho e sincronizam quando o servidor responder)
-const CACHE = 'euronav-v6';
+const CACHE = 'euronav-v7';
 const ARQUIVOS = ['./', './index.html', './styles.css', './app.js', './assets.js', './manifest.webmanifest',
   './img/logo.png', './img/icon-192.png', './img/icon-512.png', './modelos/MODELO_RDO.xlsx'];
 
