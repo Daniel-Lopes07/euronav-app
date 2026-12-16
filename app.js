@@ -140,6 +140,7 @@ async function carregar() {
   if (!S.config.donoAgenda && S.responsaveis[0]) { S.config.donoAgenda = S.responsaveis[0]; salvarLocal(); }
   S.tarefas.forEach(t => { if (t.tipo === 'macro' && !t.dono) t.dono = donoAgenda(); });
   await importarHistorico();
+  ajustarSextas();
   marcarSync();
 }
 // Histórico (RDOs de 2026, colaboradores, ponto e estoque) gerado das planilhas da empresa.
@@ -176,7 +177,7 @@ async function importarPacote(arq) {
     const hd = S.horarios[r.data] = S.horarios[r.data] || {};
     r.presentes.forEach(p => {
       const c = porNome(p.nome); if (!c || hd[c.id]) return;
-      hd[c.id] = { chegada: '07:30', saidaAlmoco: '12:30', retornoAlmoco: '13:30', saida: '17:30', origem: 'RDO' }; nh++;
+      hd[c.id] = { chegada: '07:30', saidaAlmoco: '12:30', retornoAlmoco: '13:30', saida: saidaPadrao(r.data), origem: 'RDO' }; nh++;
     });
   });
   if (h.estoque && (!S.estoque || (S.estoque.importadoEm || '') < h.estoque.importadoEm)) S.estoque = h.estoque;
@@ -213,7 +214,7 @@ document.addEventListener('visibilitychange', async () => {
   const c = nuvemCfg(); if (document.hidden || !c || !S) return;
   try {
     const n = await nuvemLer(c);
-    if (n.versao && n.atualizadoEm > S.atualizadoEm && !vazia(n, S)) { S = n; nuvemSha = await nuvemSha_(c); salvarLocal(); render(); toast('Atualizado com a nuvem'); }
+    if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > S.atualizadoEm)) { S = n; nuvemSha = await nuvemSha_(c); salvarLocal(); render(); toast('Atualizado com a nuvem'); }
   } catch { }
 });
 function marcarSync() {
@@ -295,7 +296,7 @@ PAGINAS.bloqueado = {
     $('#btnVoltar').hidden = true;
     $('#app').innerHTML = `<div class="secao" style="max-width:520px;margin:30px auto;text-align:center">
       <h2 style="justify-content:center">Acesso restrito</h2>
-      <p class="muted">Este aplicativo é de uso interno da EURONAV${MAPA_COMPARTILHADO ? '. Se você recebeu um link do mapeamento de processos, abra o link completo que foi enviado.' : ' e está liberado só para o responsável.'}</p>
+      <p class="muted">Este aplicativo é de uso interno da EURONAV e está liberado só para o responsável.</p>
       ${MAPA_COMPARTILHADO ? '<p><a class="btn prim" href="#mapa">Ver mapeamento de processos</a></p>' : ''}
       <details ${MAPA_COMPARTILHADO ? '' : 'open'} style="margin-top:18px;text-align:left"><summary class="muted">Sou o responsável pelo app</summary>
         <p class="muted">Informe a chave de acesso (usuário, repositório de dados e token do GitHub) para liberar o app neste aparelho.</p>
@@ -614,16 +615,25 @@ function minutosTrab(h) {
   let t = s - c; if (sa != null && ra != null) t -= (ra - sa);
   return Math.max(t, 0);
 }
+// saída padrão: 16:30 na sexta-feira, 17:30 nos outros dias
+const saidaPadrao = d => new Date(d + 'T12:00').getDay() === 5 ? '16:30' : '17:30';
+// pontos gerados automaticamente (vindos do RDO) em sextas passam para 16:30, uma vez
+function ajustarSextas() {
+  if (S.config.sexta1630) return; let n = 0;
+  Object.entries(S.horarios || {}).forEach(([d, hd]) => { if (saidaPadrao(d) !== '16:30') return;
+    Object.values(hd || {}).forEach(h => { if (h && h.origem === 'RDO' && h.saida === '17:30') { h.saida = '16:30'; n++; } }); });
+  S.config.sexta1630 = true; if (n) salvar(); else salvarLocal(); return n; // sem mudança, não carimba a data (cópia vazia não pode parecer mais nova)
+}
 const fmtHoras = min => `${Math.floor(min / 60)}h${min % 60 ? String(min % 60).padStart(2, '0') : ''}`;
 // horas do mês por colaborador (a partir do quadro de horário)
 function relatorioHoras(mes) {
   const dias = Object.keys(S.horarios).filter(d => d.startsWith(mes));
   return S.colaboradores.map(c => {
-    let min = 0, dt = 0, faltas = 0, incomp = 0;
+    let min = 0, dt = 0, faltas = 0, incomp = 0, q1 = 0, q2 = 0;
     dias.forEach(d => { const h = (S.horarios[d] || {})[c.id]; if (!h) return;
       if (h.falta) { faltas++; return; }
-      const m = minutosTrab(h); if (m) { min += m; dt++; } else if (h.chegada || h.saida) incomp++; });
-    return { c, min, dt, faltas, incomp };
+      const m = minutosTrab(h); if (m) { min += m; dt++; if (+d.slice(8) <= 15) q1 += m; else q2 += m; } else if (h.chegada || h.saida) incomp++; });
+    return { c, min, dt, faltas, incomp, q1, q2 };
   }).filter(r => r.min || r.faltas || r.incomp).sort((a, b) => b.min - a.min);
 }
 function secaoRelatorioHoras(dRef) {
@@ -635,9 +645,9 @@ function secaoRelatorioHoras(dRef) {
   return `<div class="secao"><h2>Relatório de horas · ${MESES[m - 1]} ${y}
       <span class="acoes"><button class="btn peq" onclick="window._relMes='${mesAnt}';render()">‹</button><button class="btn peq" onclick="window._relMes='';render()">Atual</button><button class="btn peq" onclick="window._relMes='${mesProx}';render()">›</button>
       ${rel.length ? `<button class="btn peq prim" onclick="A.exportarHoras('${mes}')">Exportar XLSX</button>` : ''}</span></h2>
-    ${rel.length ? `<table class="tab"><tr><th>Funcionário</th><th>Função</th><th class="num">Dias trabalhados</th><th class="num">Faltas</th><th class="num">Horas no mês</th></tr>
-      ${rel.map(r => `<tr><td><b>${esc(r.c.nome)}</b></td><td class="muted">${esc(r.c.funcao)}</td><td class="num">${r.dt}</td><td class="num ${r.faltas ? 'alerta' : ''}">${r.faltas || ''}</td><td class="num"><b>${fmtHoras(r.min)}</b>${r.incomp ? ` <span class="muted" title="dias com ponto incompleto (sem chegada ou saída)">(+${r.incomp} incompleto)</span>` : ''}</td></tr>`).join('')}
-      <tr><th colspan="4">Total da equipe</th><th class="num">${fmtHoras(tot)}</th></tr></table>`
+    ${rel.length ? `<table class="tab"><tr><th>Funcionário</th><th>Função</th><th class="num">Dias trabalhados</th><th class="num">Faltas</th><th class="num">1ª quinzena<br><span class="muted">01 a 15</span></th><th class="num">2ª quinzena<br><span class="muted">16 a ${String(new Date(y, m, 0).getDate())}</span></th><th class="num">Horas no mês</th></tr>
+      ${rel.map(r => `<tr><td><b>${esc(r.c.nome)}</b></td><td class="muted">${esc(r.c.funcao)}</td><td class="num">${r.dt}</td><td class="num ${r.faltas ? 'alerta' : ''}">${r.faltas || ''}</td><td class="num">${r.q1 ? fmtHoras(r.q1) : ''}</td><td class="num">${r.q2 ? fmtHoras(r.q2) : ''}</td><td class="num"><b>${fmtHoras(r.min)}</b>${r.incomp ? ` <span class="muted" title="dias com ponto incompleto (sem chegada ou saída)">(+${r.incomp} incompleto)</span>` : ''}</td></tr>`).join('')}
+      <tr><th colspan="4">Total da equipe</th><th class="num">${fmtHoras(rel.reduce((s, r) => s + r.q1, 0))}</th><th class="num">${fmtHoras(rel.reduce((s, r) => s + r.q2, 0))}</th><th class="num">${fmtHoras(tot)}</th></tr></table>`
       : '<p class="muted">Nenhum horário lançado neste mês.</p>'}
   </div>`;
 }
@@ -1174,7 +1184,7 @@ const A = window.A = {
   },
   horPadrao(d) {
     const hd = S.horarios[d] = S.horarios[d] || {};
-    S.colaboradores.forEach(c => { const h = hd[c.id] = hd[c.id] || {}; if (h.falta) return; h.chegada ||= '07:30'; h.saidaAlmoco ||= '12:30'; h.retornoAlmoco ||= '13:30'; h.saida ||= '17:30'; });
+    S.colaboradores.forEach(c => { const h = hd[c.id] = hd[c.id] || {}; if (h.falta) return; h.chegada ||= '07:30'; h.saidaAlmoco ||= '12:30'; h.retornoAlmoco ||= '13:30'; h.saida ||= saidaPadrao(d); });
     salvar(); render(); toast('Horário padrão aplicado (apague a chegada de quem faltou)');
   },
   macroCampo(id, k, v) { const m = macroPorId(id); m[k] = k === 'efetivo' ? (v === '' ? '' : +String(v).replace(',', '.')) : (k === 'prev' || k === 'horas') ? lerHoras(v) : v; salvar(); render(); },
@@ -1233,11 +1243,12 @@ const A = window.A = {
     const wb = new ExcelJS.Workbook(); const ws = wb.addWorksheet(`Horas ${MESES[m - 1]}`);
     ws.addRow([`RELATÓRIO DE HORAS TRABALHADAS · ${MESES[m - 1]} ${y}`]).font = { bold: true, size: 13 };
     ws.addRow([]);
-    const cab = ws.addRow(['Funcionário', 'Função', 'Dias trabalhados', 'Faltas', 'Horas no mês', 'Horas (decimal)']); cab.font = { bold: true };
-    rel.forEach(r => ws.addRow([r.c.nome, r.c.funcao, r.dt, r.faltas, fmtHoras(r.min), Math.round(r.min / 6) / 10]));
+    const dec = x => Math.round(x / 6) / 10;
+    const cab = ws.addRow(['Funcionário', 'Função', 'Dias trabalhados', 'Faltas', '1ª quinzena (01-15)', '2ª quinzena (16-fim)', 'Horas no mês', 'Horas (decimal)']); cab.font = { bold: true };
+    rel.forEach(r => ws.addRow([r.c.nome, r.c.funcao, r.dt, r.faltas, fmtHoras(r.q1), fmtHoras(r.q2), fmtHoras(r.min), dec(r.min)]));
     const tot = rel.reduce((s, r) => s + r.min, 0);
-    ws.addRow(['TOTAL DA EQUIPE', '', '', '', fmtHoras(tot), Math.round(tot / 6) / 10]).font = { bold: true };
-    ws.columns = [{ width: 22 }, { width: 14 }, { width: 17 }, { width: 9 }, { width: 14 }, { width: 15 }];
+    ws.addRow(['TOTAL DA EQUIPE', '', '', '', fmtHoras(rel.reduce((s, r) => s + r.q1, 0)), fmtHoras(rel.reduce((s, r) => s + r.q2, 0)), fmtHoras(tot), dec(tot)]).font = { bold: true };
+    ws.columns = [{ width: 22 }, { width: 14 }, { width: 17 }, { width: 9 }, { width: 19 }, { width: 20 }, { width: 14 }, { width: 15 }];
     baixar(new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `HORAS-${MESES[m - 1]}-${y}.xlsx`);
   },
   gerenciarColab() {
@@ -1405,7 +1416,8 @@ const A = window.A = {
       localStorage.setItem('euronav-nuvem', JSON.stringify(c));
       nuvemSha = await nuvemSha_(c);
       const n = await nuvemLer(c);
-      if (n.versao && n.atualizadoEm > (S.atualizadoEm || '') && !vazia(n, S)) { S = n; salvarLocal(); toast('Dados da nuvem carregados'); }
+      // aparelho sem dados sempre recebe os dados da nuvem; senão vale a cópia mais recente
+      if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > (S.atualizadoEm || ''))) { S = n; salvarLocal(); toast('Dados da nuvem carregados'); }
       else { S.atualizadoEm = new Date().toISOString(); salvarLocal(); enviarServidor(); await nuvemGravar(c); toast('Dados deste aparelho enviados para a nuvem'); } // carimbo novo: passa a ser a cópia mais recente nos outros aparelhos
       nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render();
     } catch (e) { toast('Não conectou: ' + e.message); }
