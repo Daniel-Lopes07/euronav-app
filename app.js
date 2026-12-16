@@ -118,7 +118,6 @@ async function nuvemGravar(c) {
 }
 
 // quantidade de dados de uma cópia: uma cópia vazia (aparelho novo, site recém-configurado) nunca apaga uma com dados
-// conta RDOs, colaboradores e dias do quadro de horário com alguém registrado (barco/atividades de exemplo não contam)
 const volume = s => s && s.versao ? Object.keys(s.rdos || {}).length + (s.colaboradores || []).length + Object.values(s.horarios || {}).filter(d => d && Object.keys(d).length).length : 0;
 const vazia = (s, outra) => volume(s) === 0 && volume(outra) > 0;
 async function carregar() {
@@ -622,7 +621,20 @@ function ajustarSextas() {
   if (S.config.sexta1630) return; let n = 0;
   Object.entries(S.horarios || {}).forEach(([d, hd]) => { if (saidaPadrao(d) !== '16:30') return;
     Object.values(hd || {}).forEach(h => { if (h && h.origem === 'RDO' && h.saida === '17:30') { h.saida = '16:30'; n++; } }); });
-  S.config.sexta1630 = true; if (n) salvar(); else salvarLocal(); return n; // sem mudança, não carimba a data (cópia vazia não pode parecer mais nova)
+  S.config.sexta1630 = true; if (n) salvar(); else salvarLocal(); return n;
+}
+// quem aparece para preencher o ponto: presente no mês da data ou no anterior, já lançado no dia,
+// ou recém-cadastrado (sem nenhum ponto). Os demais seguem no relatório mensal.
+function colabsDoPonto(d) {
+  const mes = d.slice(0, 7), [y, m] = mes.split('-').map(Number), ant = iso(new Date(y, m - 2, 1)).slice(0, 7);
+  const presente = h => h && !h.falta && (h.chegada || h.saida);
+  return S.colaboradores.filter(c => {
+    if ((S.horarios[d] || {})[c.id]) return true;
+    let algum = false;
+    for (const [dia, hd] of Object.entries(S.horarios)) { const h = (hd || {})[c.id]; if (!h) continue; algum = true;
+      if ((dia.startsWith(mes) || dia.startsWith(ant)) && presente(h)) return true; }
+    return !algum;
+  });
 }
 const fmtHoras = min => `${Math.floor(min / 60)}h${min % 60 ? String(min % 60).padStart(2, '0') : ''}`;
 // horas do mês por colaborador (a partir do quadro de horário)
@@ -680,9 +692,9 @@ PAGINAS.horario = {
       <a class="btn fixo" href="#rdo?d=${d}">Ir para o RDO</a>
     </div></div>
 
-    <div class="secao"><h2>Ponto do dia · ${NOMES_DIA[dow(d)]} ${fmt(d)}</h2>
+    <div class="secao"><h2>Ponto do dia · ${NOMES_DIA[dow(d)]} ${fmt(d)}${(() => { const oc = S.colaboradores.length - colabsDoPonto(d).length; return oc ? `<span class="acoes"><label class="muted" style="font-size:13px;font-weight:normal"><input type="checkbox" ${window._pontoTodos ? 'checked' : ''} onchange="window._pontoTodos=this.checked;render()"> mostrar também ${oc} sem presença no mês atual e no anterior</label></span>` : ''; })()}</h2>
       <div class="rolagem"><table class="tab hor"><tr><th>Colaborador</th><th>Falta</th><th>Chegada</th><th>Saída almoço</th><th>Retorno almoço</th><th>Saída</th><th>Horas</th><th>Atividade planejada (cronograma)</th><th>Macro-processo (controle)</th></tr>
-      ${S.colaboradores.map(c => { const h = hd[c.id] || {}; const f = k => `<td><input type="time" ${h.falta ? 'disabled' : ''} value="${h[k] || ''}" onchange="A.hor('${d}','${c.id}','${k}',this.value)"></td>`; return `<tr ${h.falta ? 'style="background:#fdecea"' : ''}>
+      ${(window._pontoTodos ? S.colaboradores : colabsDoPonto(d)).map(c => { const h = hd[c.id] || {}; const f = k => `<td><input type="time" ${h.falta ? 'disabled' : ''} value="${h[k] || ''}" onchange="A.hor('${d}','${c.id}','${k}',this.value)"></td>`; return `<tr ${h.falta ? 'style="background:#fdecea"' : ''}>
         <td><b>${esc(c.nome)}</b><br><span class="muted">${esc(c.funcao)}</span></td>
         <td><label style="white-space:nowrap"><input type="checkbox" ${h.falta ? 'checked' : ''} onchange="A.falta('${d}','${c.id}',this.checked)"> Falta</label>
           ${h.falta ? `<input type="text" placeholder="motivo" value="${esc(h.motivo || '')}" style="margin-top:4px;min-width:110px" onchange="A.hor('${d}','${c.id}','motivo',this.value)">` : ''}</td>
@@ -1184,7 +1196,7 @@ const A = window.A = {
   },
   horPadrao(d) {
     const hd = S.horarios[d] = S.horarios[d] || {};
-    S.colaboradores.forEach(c => { const h = hd[c.id] = hd[c.id] || {}; if (h.falta) return; h.chegada ||= '07:30'; h.saidaAlmoco ||= '12:30'; h.retornoAlmoco ||= '13:30'; h.saida ||= saidaPadrao(d); });
+    (window._pontoTodos ? S.colaboradores : colabsDoPonto(d)).forEach(c => { const h = hd[c.id] = hd[c.id] || {}; if (h.falta) return; h.chegada ||= '07:30'; h.saidaAlmoco ||= '12:30'; h.retornoAlmoco ||= '13:30'; h.saida ||= saidaPadrao(d); });
     salvar(); render(); toast('Horário padrão aplicado (apague a chegada de quem faltou)');
   },
   macroCampo(id, k, v) { const m = macroPorId(id); m[k] = k === 'efetivo' ? (v === '' ? '' : +String(v).replace(',', '.')) : (k === 'prev' || k === 'horas') ? lerHoras(v) : v; salvar(); render(); },
@@ -1416,7 +1428,6 @@ const A = window.A = {
       localStorage.setItem('euronav-nuvem', JSON.stringify(c));
       nuvemSha = await nuvemSha_(c);
       const n = await nuvemLer(c);
-      // aparelho sem dados sempre recebe os dados da nuvem; senão vale a cópia mais recente
       if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > (S.atualizadoEm || ''))) { S = n; salvarLocal(); toast('Dados da nuvem carregados'); }
       else { S.atualizadoEm = new Date().toISOString(); salvarLocal(); enviarServidor(); await nuvemGravar(c); toast('Dados deste aparelho enviados para a nuvem'); } // carimbo novo: passa a ser a cópia mais recente nos outros aparelhos
       nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render();
