@@ -157,7 +157,7 @@ async function carregar() {
 }
 // Histórico (RDOs de 2026, colaboradores, ponto e estoque) gerado das planilhas da empresa.
 // Só existe no computador da empresa (pasta importacao/); entra uma vez e não apaga nada já lançado.
-const PACOTES_IMPORTACAO = ['historico-2026.json', 'estoque-lm.json', 'recuperacao-2026-12-16.json'];
+const PACOTES_IMPORTACAO = ['historico-2026.json', 'estoque-lm.json', 'recuperacao-2026-12-16.json', 'colaboradores-2026-12-16.json'];
 async function importarHistorico() { for (const p of PACOTES_IMPORTACAO) await importarPacote(p); }
 async function importarPacote(arq) {
   let h;
@@ -202,6 +202,8 @@ async function importarPacote(arq) {
 function recuperar(h) {
   const porNome = n => S.colaboradores.find(c => norm(c.nome) === norm(n));
   let nr = 0, nh = 0, nt = 0, nm = 0;
+  // colaboradores removidos voltam com o mesmo id, para o ponto antigo deles voltar a contar
+  let nc = 0; (h.colaboradores || []).forEach(c => { if (porNome(c.nome)) return; if (S.colaboradores.some(x => x.id === c.id)) return; S.colaboradores.push({ id: c.id || uid(), nome: c.nome, funcao: c.funcao }); nc++; });
   Object.entries(h.rdos || {}).forEach(([d, r]) => { if (!S.rdos[d]) { S.rdos[d] = r; nr++; } });
   Object.entries(h.horarios || {}).forEach(([d, pessoas]) => {
     const hd = S.horarios[d] = S.horarios[d] || {};
@@ -214,7 +216,7 @@ function recuperar(h) {
     if (!m.horas && o.horas) { m.horas = o.horas; nm++; } if ((m.prev == null || m.prev === '') && o.prev) m.prev = o.prev; if ((m.efetivo === '' || m.efetivo == null) && o.efetivo !== '') m.efetivo = o.efetivo; });
   if (h.macrosAutor && !S.macros.autor) S.macros.autor = h.macrosAutor;
   (h.responsaveis || []).forEach(n => { if (!S.responsaveis.some(x => norm(x) === norm(n))) S.responsaveis.push(n); });
-  setTimeout(() => toast(`Recuperado: ${nr} RDOs, ${nh} horários, ${nt} tarefas e ${nm} horas do mapeamento`), 1200);
+  setTimeout(() => toast(`Recuperado: ${nc ? nc + ' colaboradores, ' : ''}${nr} RDOs, ${nh} horários, ${nt} tarefas e ${nm} horas do mapeamento`), 1200);
 }function salvarLocal() {
   try { localStorage.setItem('euronav-db', JSON.stringify(S)); }
   catch { // cota do aparelho cheia (fotos): guarda sem imagens; servidor/nuvem ficam com a cópia completa
