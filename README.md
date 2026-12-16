@@ -17,6 +17,8 @@ Os dados ficam no arquivo `db.json` de um repositório **privado** do GitHub (ex
 
 Quando você volta para a aba do app, ele busca o que foi lançado no outro computador. Evite editar nos dois ao mesmo tempo: vale a última gravação.
 
+Proteção: uma cópia sem dados (aparelho novo, site recém-aberto) nunca substitui uma com RDOs, colaboradores ou quadro de horário. Um aparelho sem dados, ao informar a chave, sempre recebe os dados da nuvem.
+
 ## Limites
 - No site, o PDF sai na versão simplificada (o idêntico precisa do Excel do computador da empresa).
 - Os planos de laminação abrem no site depois de enviados para a nuvem (Engenharia › Enviar PDFs para a nuvem).
