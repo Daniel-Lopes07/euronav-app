@@ -157,7 +157,7 @@ async function carregar() {
 }
 // Histórico (RDOs de 2026, colaboradores, ponto e estoque) gerado das planilhas da empresa.
 // Só existe no computador da empresa (pasta importacao/); entra uma vez e não apaga nada já lançado.
-const PACOTES_IMPORTACAO = ['historico-2026.json', 'estoque-lm.json', 'recuperacao-2026-12-16.json', 'colaboradores-2026-12-16.json'];
+const PACOTES_IMPORTACAO = ['historico-2026.json', 'estoque-lm.json', 'recuperacao-2026-12-16.json', 'colaboradores-2026-12-16.json', 'assinatura-2026-12-17.json'];
 async function importarHistorico() { for (const p of PACOTES_IMPORTACAO) await importarPacote(p); }
 async function importarPacote(arq) {
   let h;
@@ -215,6 +215,7 @@ function recuperar(h) {
   macros().forEach(m => { const o = (h.macros || {})[m.codigo]; if (!o) return;
     if (!m.horas && o.horas) { m.horas = o.horas; nm++; } if ((m.prev == null || m.prev === '') && o.prev) m.prev = o.prev; if ((m.efetivo === '' || m.efetivo == null) && o.efetivo !== '') m.efetivo = o.efetivo; });
   if (h.macrosAutor && !S.macros.autor) S.macros.autor = h.macrosAutor;
+  if (h.assinatura && !S.config.assinatura) S.config.assinatura = h.assinatura;
   (h.responsaveis || []).forEach(n => { if (!S.responsaveis.some(x => norm(x) === norm(n))) S.responsaveis.push(n); });
   setTimeout(() => toast(`Recuperado: ${nc ? nc + ' colaboradores, ' : ''}${nr} RDOs, ${nh} horários, ${nt} tarefas e ${nm} horas do mapeamento`), 1200);
 }function salvarLocal() {
@@ -417,7 +418,8 @@ function diasEfetivos(texto, ini, d) { return Object.values(S.rdos).filter(r => 
 function equipeDoDia(d) {
   const hd = S.horarios[d] || {};
   return FUNCOES.map(f => {
-    const todos = S.colaboradores.filter(c => c.funcao === f);
+    // efetivo: quem estava escalado no dia (presente ou com falta); real: quem chegou
+    const todos = S.colaboradores.filter(c => c.funcao === f && hd[c.id] && (hd[c.id].chegada || hd[c.id].falta));
     const pres = todos.filter(c => hd[c.id] && hd[c.id].chegada);
     return { funcao: f, efetivo: todos.length, real: pres.length, nomes: pres.map(c => c.nome), comHora: pres.map(c => `${c.nome} (${hd[c.id].chegada}–${hd[c.id].saida || '?'})`) };
   });
@@ -464,6 +466,7 @@ PAGINAS.rdo = {
         <select id="rdoResp" onchange="A.rdoCampo('${d}','responsavel',this.value)">${S.responsaveis.map(n => `<option ${n === r.responsavel ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
         <button class="btn fixo" onclick="A.novoResponsavel('${d}')">+ Adicionar nome</button>
       </div>
+      <label class="campo" style="max-width:320px;margin-top:8px"><span>Assinatura do responsável (sai no PDF)</span><input type="text" value="${esc(S.config.assinatura || '')}" onchange="S.config.assinatura=this.value.trim();salvar()"></label>
     </div>
 
     <div class="secao"><h2>Atividades <span class="acoes">
@@ -993,16 +996,45 @@ function tabelaMapeamento() {
   const inp = (m, k, val, w, alinhar = 'left') => `<input type="text" style="width:${w}px;text-align:${alinhar}" value="${esc(val)}" onchange="A.macroCampo('${m.id}','${k}',this.value)">`;
   const vis = itens.filter(m => moldes.includes(m.molde));
   return `<div class="linha" style="margin-bottom:8px"><select class="fixo" style="width:auto" onchange="window._macroMolde=this.value;render()"><option value="">Todos os moldes (${todos.length})</option>${todos.map(x => `<option ${x === fm ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
-    <span class="muted">Digite o efetivo e as horas de cada processo. Horas aceitam 12 · 12,5 · 12h30.</span></div>
-    <div class="rolagem"><table class="tab"><tr><th>Código</th><th>Molde</th><th>Processo</th><th class="num">Efetivo</th><th class="num">Horas</th><th class="num">Homem-hora</th><th></th></tr>
-    ${moldes.map(mo => { const ms = itens.filter(m => m.molde === mo); return ms.map(m => `<tr>
-        <td>${inp(m, 'codigo', m.codigo, 62)}</td><td>${inp(m, 'molde', m.molde, 110)}</td><td>${inp(m, 'processo', m.processo, 190)}</td>
+    <span class="muted">Arraste pelo ⠿ para mudar a ordem: o código é renumerado na nova ordem. Horas aceitam 12 · 12,5 · 12h30.</span></div>
+    <div class="rolagem"><table class="tab mapa"><tr><th></th><th>Código</th><th>Molde</th><th>Processo</th><th class="num">Efetivo</th><th class="num">Horas</th><th class="num">Homem-hora</th><th></th></tr>
+    ${moldes.map(mo => { const ms = itens.filter(m => m.molde === mo); return ms.map(m => `<tr data-mid="${m.id}">
+        <td class="arrasta" title="Arraste para mudar a ordem" onpointerdown="arrastarMacro(event,'${m.id}')">⠿</td><td>${inp(m, 'codigo', m.codigo, 62)}</td><td>${inp(m, 'molde', m.molde, 110)}</td><td>${inp(m, 'processo', m.processo, 190)}</td>
         <td class="num">${inp(m, 'efetivo', m.efetivo ?? '', 54, 'right')}</td>
         <td class="num">${inp(m, 'horas', m.horas ? fmtHoras(m.horas) : '', 72, 'right')}</td>
         <td class="num">${h(hh(m))}</td>
         <td><button class="x" onclick="A.macroDel('${m.id}')">×</button></td></tr>`).join('')
-      + `<tr><td></td><td colspan="3" class="muted">Subtotal ${esc(mo)}</td><td class="num"><b>${h(soma(ms, m => m.horas))}</b></td><td class="num"><b>${h(soma(ms, hh))}</b></td><td></td></tr>`; }).join('')}
-    <tr><th colspan="4">Total${fm ? ' · ' + esc(fm) : ' da embarcação'}</th><th class="num">${h(soma(vis, m => m.horas)) || '0h'}</th><th class="num">${h(soma(vis, hh)) || '0h'}</th><th></th></tr></table></div>`;
+      + `<tr><td></td><td></td><td colspan="3" class="muted">Subtotal ${esc(mo)}</td><td class="num"><b>${h(soma(ms, m => m.horas))}</b></td><td class="num"><b>${h(soma(ms, hh))}</b></td><td></td></tr>`; }).join('')}
+    <tr><th colspan="5">Total${fm ? ' · ' + esc(fm) : ' da embarcação'}</th><th class="num">${h(soma(vis, m => m.horas)) || '0h'}</th><th class="num">${h(soma(vis, hh)) || '0h'}</th><th></th></tr></table></div>`;
+}
+// arrastar (mouse ou dedo) uma linha do mapeamento para outra posição
+function arrastarMacro(ev, id) {
+  ev.preventDefault();
+  const linha = ev.target.closest('tr'); linha.classList.add('arrastando');
+  let alvo = null, depois = false, rolar = 0;
+  const limpar = () => document.querySelectorAll('tr.alvo-antes,tr.alvo-depois').forEach(r => r.classList.remove('alvo-antes', 'alvo-depois'));
+  const mover = e => {
+    rolar = e.clientY < 70 ? -12 : e.clientY > innerHeight - 70 ? 12 : 0;
+    // linha mais próxima do dedo/mouse (vale também em cima do título ou do subtotal)
+    let tr = null, dmin = Infinity; linha.closest('table').querySelectorAll('tr[data-mid]').forEach(x => { const b = x.getBoundingClientRect(); const dd = Math.abs(e.clientY - (b.top + b.height / 2)); if (dd < dmin) { dmin = dd; tr = x; } }); limpar();
+    if (!tr || tr === linha) { alvo = null; return; }
+    const r = tr.getBoundingClientRect(); depois = e.clientY > r.top + r.height / 2; alvo = tr.dataset.mid;
+    tr.classList.add(depois ? 'alvo-depois' : 'alvo-antes');
+  };
+  const timer = setInterval(() => rolar && scrollBy(0, rolar), 30);
+  const soltar = () => { clearInterval(timer); removeEventListener('pointermove', mover); removeEventListener('pointerup', soltar); removeEventListener('pointercancel', soltar);
+    limpar(); linha.classList.remove('arrastando'); if (alvo) A.macroMover(id, alvo, depois); };
+  addEventListener('pointermove', mover); addEventListener('pointerup', soltar); addEventListener('pointercancel', soltar);
+}
+// código segue a ordem dentro de cada molde: prefixo do molde (C, V, PF…) + 01, 02…
+function renumerarMacros(moldes) {
+  const its = macros();
+  moldes.forEach(mo => {
+    const ms = its.filter(m => m.molde === mo); if (!ms.length) return;
+    const pref = {}; ms.forEach(m => { const p = (String(m.codigo || '').match(/^[A-Za-zÀ-ú]+/) || [''])[0].toUpperCase(); if (p) pref[p] = (pref[p] || 0) + 1; });
+    const p = Object.keys(pref).sort((a, b) => pref[b] - pref[a])[0] || norm(mo).replace(/[^A-Z]/gi, '').slice(0, 1).toUpperCase() || 'M';
+    ms.forEach((m, i) => { m.codigo = p + String(i + 1).padStart(2, '0'); });
+  });
 }function tabelaMacros(barcoId) {
   const hm = horasMacro(barcoId);
   const itens = macros();
@@ -1230,7 +1262,12 @@ const A = window.A = {
     (window._pontoTodos ? S.colaboradores : colabsDoPonto(d)).forEach(c => { const h = hd[c.id] = hd[c.id] || {}; if (h.falta) return; h.chegada ||= '07:30'; h.saidaAlmoco ||= '12:30'; h.retornoAlmoco ||= '13:30'; h.saida ||= saidaPadrao(d); });
     salvar(); render(); toast('Horário padrão aplicado (apague a chegada de quem faltou)');
   },
-  macroCampo(id, k, v) { const m = macroPorId(id); m[k] = k === 'efetivo' ? (v === '' ? '' : +String(v).replace(',', '.')) : (k === 'prev' || k === 'horas') ? lerHoras(v) : v; salvar(); render(); },
+  macroCampo(id, k, v) { const m = macroPorId(id);
+    if (k === 'molde') { // troca de molde: vai para o fim do novo molde e os dois são renumerados
+      const antigo = m.molde, its = macros(); m.molde = v; its.splice(its.indexOf(m), 1);
+      const ult = its.map(x => x.molde).lastIndexOf(v); its.splice(ult >= 0 ? ult + 1 : its.length, 0, m);
+      renumerarMacros([...new Set([antigo, v])]); salvar(); render(); return;
+    } m[k] = k === 'efetivo' ? (v === '' ? '' : +String(v).replace(',', '.')) : (k === 'prev' || k === 'horas') ? lerHoras(v) : v; salvar(); render(); },
   // valores próprios de um barco (vazio = usa o padrão do mapeamento / soma do quadro)
   macroBarco(bid, mid, k, v) {
     const b = barco(bid); const d = ((b.macros = b.macros || {})[mid] = b.macros[mid] || {});
@@ -1239,8 +1276,15 @@ const A = window.A = {
     else { const min = lerHoras(v); d[k] = min == null ? '' : min; if (String(v).trim() && min == null) toast('Não entendi as horas: use 12, 12,5 ou 12h30'); }
     salvar(); render();
   },
-  macroNovo() { const its = macros(); const ult = its[its.length - 1]; its.push({ id: uid(), codigo: '', molde: ult ? ult.molde : '', processo: '', efetivo: '' }); salvar(); render(); },
-  macroDel(id) { if (!confirm('Remover este macro-processo do mapeamento?')) return; S.macros.itens = macros().filter(m => m.id !== id); salvar(); render(); },
+  macroNovo() { const its = macros(); const ult = its[its.length - 1]; const mo = ult ? ult.molde : ''; its.push({ id: uid(), codigo: '', molde: mo, processo: '', efetivo: '' }); renumerarMacros([mo]); salvar(); render(); },
+  macroMover(id, alvoId, depois) {
+    const its = macros(); const i = its.findIndex(m => m.id === id); if (i < 0 || id === alvoId) return;
+    const [m] = its.splice(i, 1); const antigo = m.molde;
+    let j = its.findIndex(x => x.id === alvoId); if (j < 0) { its.splice(i, 0, m); return; }
+    m.molde = its[j].molde; its.splice(depois ? j + 1 : j, 0, m);
+    renumerarMacros([...new Set([antigo, m.molde])]); salvar(); render();
+  },
+  macroDel(id) { if (!confirm('Remover este macro-processo do mapeamento?')) return; const mo = (macroPorId(id) || {}).molde; S.macros.itens = macros().filter(m => m.id !== id); renumerarMacros([mo]); salvar(); render(); },
   horMacro(d, cid, v) {
     const hd = S.horarios[d] = S.horarios[d] || {}; const h = hd[cid] = hd[cid] || {};
     const [b, m] = v.split('|'); h.macroBarco = b || ''; h.macroId = m || ''; salvar(); render();
@@ -1581,7 +1625,7 @@ async function gerarXLSX(d, soBuffer = false) {
   for (let i = 0; i < 11; i++) { const m = D.mats[i]; set('C' + (41 + i), m ? m.desc : null); set('G' + (41 + i), m ? (num(m.qtd) || m.qtd) : null); }
   D.equipe.forEach((e, i) => {
     set('H' + (40 + i), e.funcao); set('K' + (40 + i), e.efetivo); set('L' + (40 + i), e.real);
-    set('H' + (46 + i), e.funcao); set('J' + (46 + i), e.comHora.join('; ') || null);
+    set('H' + (46 + i), e.funcao); set('J' + (46 + i), e.nomes.join('; ') || null);
   });
   set('K51', D.equipe.reduce((s, e) => s + e.efetivo, 0), 'SUM(K40:K44)');
   set('L51', D.equipe.reduce((s, e) => s + e.real, 0), 'SUM(L40:L44)');
@@ -1651,73 +1695,62 @@ async function gerarPDF(d) {
   } catch (e) {
     console.warn('PDF pelo Excel indisponível:', e);
     await gerarPDFSimples(d);
-    toast('PDF gerado no modo simplificado (abra pelo INICIAR APP.bat no computador com Excel para sair igual ao modelo)');
+    toast('PDF gerado no formato do modelo');
   }
 }
+// PDF sem Excel (site/celular): a página do modelo vira fundo (imagem) e cada campo é escrito na posição
+// exata da célula do MODELO_RDO.xlsx (mapa em assets.js, medido no PDF gerado pelo próprio Excel)
+const MESES_CURTOS = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+const dataCurta = s => s ? `${s.slice(8, 10)}/${MESES_CURTOS[+s.slice(5, 7) - 1]}` : '';
+const numBR = v => (Math.round(v * 100) / 100).toString().replace('.', ',');
+const diasTxt = v => v === '' || v == null ? '' : typeof v === 'number' ? v.toFixed(2).replace('.', ',') + ' DIAS' : String(v);
 async function gerarPDFSimples(d) {
   if (!window.jspdf) throw new Error('biblioteca jsPDF não carregou (precisa de internet na 1ª vez)');
+  const L = window.RDO_LAYOUT; if (!L || !window.RDO_FUNDO1) throw new Error('modelo do PDF não carregou (recarregue a página)');
   const D = dadosRDO(d);
   const { jsPDF } = window.jspdf;
-  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-  if (typeof doc.autoTable !== 'function') throw new Error('biblioteca de tabelas do PDF não carregou (verifique a internet e recarregue a página)');
-  const logo = window.LOGO_PNG; // embutido em assets.js (funciona mesmo abrindo o arquivo sem o servidor)
-  const M = 10, W = 210 - 2 * M;
-  const azul = [31, 58, 95], cinza = [230, 233, 238];
-  const cab = () => {
-    doc.setDrawColor(0); doc.setLineWidth(0.3); doc.rect(M, 8, W, 26);
-    doc.addImage(logo, 'PNG', M + 2, 8.5, 25, 25); doc.line(M + 30, 8, M + 30, 34); doc.line(M + W - 45, 8, M + W - 45, 34);
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text('RELATÓRIO DIÁRIO DE OBRA', M + 30 + (W - 75) / 2, 18, { align: 'center' });
-    doc.setFontSize(9); doc.setFont('helvetica', 'normal'); doc.text('PROJETO: ' + S.config.projeto, M + 30 + (W - 75) / 2, 27, { align: 'center' });
-    doc.setFontSize(8); doc.text('CÓDIGO:', M + W - 43, 14); doc.setFont('helvetica', 'bold'); doc.text(D.codigo, M + W - 43, 19);
-    doc.setFont('helvetica', 'normal'); doc.text('DATA:', M + W - 43, 26); doc.setFont('helvetica', 'bold'); doc.text(fmt(d), M + W - 43, 31);
+  const [PW, PH] = L.pagina;
+  const doc = new jsPDF({ unit: 'pt', format: [PW, PH] });
+  const escreve = (ref, pag, v) => {
+    const e = L.campos[ref + '@' + pag]; if (!e || v === null || v === undefined || v === '') return;
+    let [x, y, fs, al, larg, neg] = e; let txt = String(v); let tam = fs * 0.97;
+    doc.setFont('helvetica', neg ? 'bold' : 'normal'); doc.setTextColor(0);
+    const max = larg - 4; doc.setFontSize(tam);
+    while (doc.getTextWidth(txt) > max && tam > fs * 0.62) { tam -= 0.25; doc.setFontSize(tam); }
+    if (doc.getTextWidth(txt) > max) { while (txt.length > 1 && doc.getTextWidth(txt + '…') > max) txt = txt.slice(0, -1); txt += '…'; }
+    // célula alinhada à esquerda/centro: o texto começa/centra onde o Excel o colocou
+    doc.text(txt, x, y, { align: al === 'c' ? 'center' : al === 'r' ? 'right' : 'left', baseline: 'alphabetic' });
   };
-  const est = { theme: 'grid', styles: { fontSize: 8, cellPadding: 1.4, lineColor: [0, 0, 0], lineWidth: 0.2, textColor: 0 }, headStyles: { fillColor: cinza, textColor: 0, fontStyle: 'bold' }, margin: { left: M, right: M } };
-  const preenche = (arr, n, f) => { const o = arr.map(f); while (o.length < n) o.push(f(null, o.length)); return o; };
-  cab();
-  doc.autoTable({ ...est, startY: 36, body: [
-    [{ content: 'RESPONSÁVEL TÉCNICO:', styles: { fontStyle: 'bold' } }, D.r.responsavel, { content: 'PRAZO DE OBRA:', styles: { fontStyle: 'bold' } }, '-'],
-    [{ content: 'HORÁRIO PERMITIDO:', styles: { fontStyle: 'bold' } }, S.config.horario, { content: 'PRAZO RESTANTE:', styles: { fontStyle: 'bold' } }, '-'],
-  ], columnStyles: { 0: { cellWidth: 38 }, 2: { cellWidth: 30 }, 3: { cellWidth: 25 } } });
-  doc.autoTable({ ...est, startY: doc.lastAutoTable.finalY + 3,
-    head: [['#', 'DESCRIÇÃO DAS ATIVIDADES EXECUTADAS', 'Data inicial', 'Data final', 'Decorrido', 'Decorrido eftv']],
-    body: preenche(D.atividades, 6, (a, i) => a ? [D.atividades.indexOf(a) + 1, a.texto, fmt(a.inicio), a.fim ? fmt(a.fim) : '-', a.dec, a.eftv] : [i + 1, '', '', '', '', '']),
-    columnStyles: { 0: { cellWidth: 7 }, 2: { cellWidth: 20 }, 3: { cellWidth: 20 }, 4: { cellWidth: 17 }, 5: { cellWidth: 20 } } });
-  doc.autoTable({ ...est, startY: doc.lastAutoTable.finalY + 3, head: [['#', 'OCORRÊNCIAS, OBSERVAÇÕES E IMPEDIMENTOS']],
-    body: preenche(D.ocorr, 3, (t, i) => [i + 1, t || '']), columnStyles: { 0: { cellWidth: 7 } } });
-  doc.autoTable({ ...est, startY: doc.lastAutoTable.finalY + 3, head: [['#', 'DESCRIÇÃO DAS ATIVIDADES']],
-    body: preenche(D.desc, 3, (t, i) => [i + 1, t || '']), columnStyles: { 0: { cellWidth: 7 } } });
-  const y0 = doc.lastAutoTable.finalY + 3;
-  doc.autoTable({ ...est, startY: y0, tableWidth: W / 2 - 2, head: [['#', 'LISTA DE MATERIAIS', 'QTD']],
-    body: preenche(D.mats, 5, (m, i) => [i + 1, m ? m.desc : '', m ? m.qtd : '']), columnStyles: { 0: { cellWidth: 7 }, 2: { cellWidth: 14 } } });
-  const y1 = doc.lastAutoTable.finalY;
-  doc.autoTable({ ...est, startY: y0, margin: { left: M + W / 2 + 2, right: M }, head: [['Colaboradores', 'Efetivo', 'Real', 'Nomes']],
-    body: [...D.equipe.map(e => [e.funcao, e.efetivo, e.real, e.nomes.join('; ')]), [{ content: 'Total', styles: { fontStyle: 'bold' } }, D.equipe.reduce((s, e) => s + e.efetivo, 0), D.equipe.reduce((s, e) => s + e.real, 0), '']],
-    columnStyles: { 1: { cellWidth: 13 }, 2: { cellWidth: 11 } } });
-  const ponto = pontoDoDia(d);
-  if (ponto.length) {
-    doc.autoTable({ ...est, startY: Math.max(y1, doc.lastAutoTable.finalY) + 3, head: [['QUADRO DE HORÁRIO', 'Função', 'Chegada', 'Saída almoço', 'Retorno', 'Saída', 'Horas', 'Atividade']],
-      body: ponto.map(p => [p.nome, p.funcao, p.chegada, p.saidaAlmoco, p.retornoAlmoco, p.saida, p.horas, p.atividade]) });
+  // página 1
+  doc.addImage(window.RDO_FUNDO1, 'JPEG', 0, 0, PW, PH);
+  escreve('K3', 1, D.codigo); escreve('K5', 1, fmt(d)); escreve('F4', 1, S.config.projeto); escreve('E7', 1, D.r.responsavel);
+  for (let i = 0; i < 11; i++) {
+    const a = D.atividades[i], row = 14 + i; if (!a) continue;
+    escreve('C' + row, 1, a.texto); escreve('I' + row, 1, a.inicio ? dataCurta(a.inicio) : '-');
+    escreve('J' + row, 1, a.fim ? dataCurta(a.fim) : '-'); escreve('K' + row, 1, diasTxt(a.dec)); escreve('L' + row, 1, diasTxt(a.eftv));
   }
-  let y = Math.max(y1, doc.lastAutoTable.finalY) + 18;
-  if (y > 275) { doc.addPage(); cab(); y = 60; }
-  doc.line(M + 5, y, M + W / 2 - 10, y); doc.line(M + W / 2 + 10, y, M + W - 5, y);
-  doc.setFontSize(8); doc.setFont('helvetica', 'normal');
-  doc.text(S.config.assinatura, M + W / 4, y - 2, { align: 'center' });
-  doc.text('ASSINATURA RESPONSÁVEL EURONAV', M + W / 4, y + 4, { align: 'center' }); doc.text('ASSINATURA CONSULTOR', M + 3 * W / 4, y + 4, { align: 'center' });
-  // anexo de imagens: 6 por página
-  for (let i = 0; i < D.r.imagens.length; i++) {
-    if (i % 6 === 0) { doc.addPage(); cab(); doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setFillColor(...cinza); doc.rect(M, 37, W, 7, 'FD'); doc.text('ANEXO', 105, 42, { align: 'center' }); }
-    const k = i % 6, col = k % 2, lin = Math.floor(k / 2);
-    const bx = M + col * (W / 2), by = 46 + lin * 80, bw = W / 2, bh = 80;
-    doc.setDrawColor(0); doc.rect(bx, by, bw, bh); doc.setFontSize(8); doc.setFont('helvetica', 'normal'); doc.text('Imagem ' + (i + 1), bx + 2, by + 4);
-    const { w, h } = await tamanhoImg(D.r.imagens[i]); const s = Math.min((bw - 6) / w, (bh - 10) / h);
-    doc.addImage(D.r.imagens[i], 'JPEG', bx + (bw - w * s) / 2, by + 6 + (bh - 8 - h * s) / 2, w * s, h * s);
+  const ocorr = D.ocorr.length > 5 ? [...D.ocorr.slice(0, 4), D.ocorr.slice(4).join(' / ')] : D.ocorr;
+  const desc = D.desc.length > 5 ? [...D.desc.slice(0, 4), D.desc.slice(4).join(' / ')] : D.desc;
+  for (let i = 0; i < 5; i++) { escreve('C' + (26 + i), 1, ocorr[i]); escreve('C' + (33 + i), 1, desc[i]); }
+  for (let i = 0; i < 11; i++) { const m = D.mats[i]; if (!m) continue; escreve('C' + (41 + i), 1, m.desc); escreve('G' + (41 + i), 1, m.qtd); }
+  D.equipe.forEach((e, i) => {
+    escreve('H' + (40 + i), 1, e.funcao); escreve('K' + (40 + i), 1, numBR(e.efetivo)); escreve('L' + (40 + i), 1, numBR(e.real));
+    escreve('J' + (46 + i), 1, e.nomes.join('; '));
+  });
+  escreve('K51', 1, numBR(D.equipe.reduce((s, e) => s + e.efetivo, 0))); escreve('L51', 1, numBR(D.equipe.reduce((s, e) => s + e.real, 0)));
+  escreve('B54', 1, S.config.assinatura);
+  // página 2 (anexo)
+  doc.addPage([PW, PH]); doc.addImage(window.RDO_FUNDO2, 'JPEG', 0, 0, PW, PH);
+  escreve('K61', 2, D.codigo); escreve('K63', 2, fmt(d)); escreve('F4', 2, S.config.projeto); escreve('E7', 2, D.r.responsavel);
+  const imgs = D.r.imagens.slice(0, 6);
+  for (let i = 0; i < imgs.length; i++) {
+    const [bx, by, bw, bh] = L.fotos[i]; const { w, h } = await tamanhoImg(imgs[i]); const s = Math.min((bw - 8) / w, (bh - 8) / h);
+    doc.addImage(imgs[i], 'JPEG', bx + (bw - w * s) / 2, by + (bh - h * s) / 2, w * s, h * s);
   }
   const blob = doc.output('blob');
   baixar(blob, D.codigo + '.pdf'); guardarCopia(D.codigo + '.pdf', blob);
   toast('PDF gerado: ' + D.codigo + '.pdf');
-}
-window.gerarXLSX = gerarXLSX;
+}window.gerarXLSX = gerarXLSX;
 
 // =========================================================
 // início

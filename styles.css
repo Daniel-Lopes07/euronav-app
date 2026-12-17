@@ -133,3 +133,9 @@ details > summary { cursor: pointer; font-weight: 600; }
 .tab.ger td:nth-child(7) select { min-width: 125px; }
 .tab.ger td:nth-child(4) select { width: 52px !important; }
 
+
+/* mapeamento: arrastar linhas */
+.tab.mapa td.arrasta{cursor:grab;touch-action:none;user-select:none;font-size:18px;color:#888;text-align:center;width:28px;padding:4px 6px}
+.tab.mapa tr.arrastando{opacity:.45;background:#eef4fb}
+.tab.mapa tr.alvo-antes td{box-shadow:inset 0 3px 0 #1f6fb2}
+.tab.mapa tr.alvo-depois td{box-shadow:inset 0 -3px 0 #1f6fb2}
