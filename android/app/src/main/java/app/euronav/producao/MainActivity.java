@@ -10,10 +10,14 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.TypedValue;
@@ -70,6 +74,9 @@ public class MainActivity extends Activity {
     private Uri inicio;
     private String scriptPonte;
     private volatile boolean paginaDoApp;
+    private final Handler relogio = new Handler(Looper.getMainLooper());
+    private int tentativas;
+    private ConnectivityManager.NetworkCallback avisoRede;
 
     private ValueCallback<Uri[]> retornoArquivo;
     private Uri fotoUri;
@@ -103,6 +110,7 @@ public class MainActivity extends Activity {
 
         setContentView(raiz);
         configurarWeb();
+        vigiarRede();
 
         if (BuildConfig.APP_URL.isEmpty()) {
             mostrarErro("Endereço do app não configurado nesta versão.");
@@ -132,6 +140,13 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        relogio.removeCallbacksAndMessages(null);
+        if (avisoRede != null) {
+            try {
+                ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(avisoRede);
+            } catch (Exception ignorado) {
+            }
+        }
         if (web != null) {
             web.stopLoading();
             web.destroy();
@@ -230,6 +245,7 @@ public class MainActivity extends Activity {
 
         @Override
         public void onPageFinished(WebView v, String url) {
+            if (telaErro.getVisibility() != View.VISIBLE) tentativas = 0;
             paginaDoApp = doApp(Uri.parse(url));
             injetarPonte();
             barra.setVisibility(View.GONE);
@@ -558,8 +574,8 @@ public class MainActivity extends Activity {
         tentar.setBackgroundTintList(ColorStateList.valueOf(COR_TOPO));
         tentar.setTextColor(Color.WHITE);
         tentar.setOnClickListener(v -> {
-            tela.setVisibility(View.GONE);
-            web.loadUrl(inicio.toString());
+            tentativas = 0;
+            tentarDeNovo();
         });
         tela.addView(tentar);
         tela.setVisibility(View.GONE);
@@ -570,6 +586,35 @@ public class MainActivity extends Activity {
         TextView t = telaErro.findViewWithTag("mensagem");
         if (t != null) t.setText(mensagem);
         telaErro.setVisibility(View.VISIBLE);
+        // tenta de novo sozinho: 3 s, 6 s, 12 s… (até 1 minuto entre tentativas)
+        if (BuildConfig.APP_URL.isEmpty()) return;
+        relogio.removeCallbacksAndMessages(null);
+        long atraso = Math.min(60000L, 3000L << Math.min(tentativas, 5));
+        tentativas++;
+        relogio.postDelayed(this::tentarDeNovo, atraso);
+    }
+
+    private void tentarDeNovo() {
+        if (telaErro.getVisibility() != View.VISIBLE) return;
+        relogio.removeCallbacksAndMessages(null);
+        telaErro.setVisibility(View.GONE);
+        web.loadUrl(inicio.toString());
+    }
+
+    /** Quando a internet volta, recarrega se o app estava na tela de "sem conexão". */
+    private void vigiarRede() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            avisoRede = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network rede) {
+                    relogio.postDelayed(MainActivity.this::tentarDeNovo, 1500);
+                }
+            };
+            cm.registerDefaultNetworkCallback(avisoRede);
+        } catch (Exception e) {
+            avisoRede = null;
+        }
     }
 
     private void aviso(String mensagem) {

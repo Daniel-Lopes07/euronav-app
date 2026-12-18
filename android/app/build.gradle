@@ -32,10 +32,20 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'regras.pro'
         }
         debug {
-            // versão de teste: instala ao lado da oficial sem conflito
+            applicationIdSuffix '.debug'
+            versionNameSuffix '-debug'
+            resValue 'string', 'app_name', 'EURONAV debug'
+        }
+        // igual à oficial (mesmo código reduzido), mas com DevTools ligado para o teste no emulador;
+        // instala ao lado da oficial sem conflito
+        teste {
+            initWith release
+            debuggable true
+            signingConfig signingConfigs.debug
             applicationIdSuffix '.teste'
             versionNameSuffix '-teste'
             resValue 'string', 'app_name', 'EURONAV teste'
+            matchingFallbacks = ['release']
         }
     }
 

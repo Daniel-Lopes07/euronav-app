@@ -63,24 +63,39 @@ function limitesWebView() {
   return m ? { x: +m[1], y: +m[2] } : { x: 0, y: 0 };
 }
 
+async function esperarPagina(seg) {
+  for (let i = 0; i < seg; i++) {
+    try { if ((await js('document.title')) === 'EURONAV Produção' && (await js('document.readyState')) === 'complete') return true; } catch { }
+    await espera(1000);
+  }
+  return false;
+}
+
 async function principal() {
+  // espera a internet do emulador
+  for (let i = 0; i < 45; i++) {
+    try { adb('shell', 'ping', '-c', '1', '-W', '2', 'github.com'); log('Internet do emulador ok'); break; } catch { await espera(2000); }
+  }
   adb('install', '-r', apk);
   adb('shell', 'am', 'start', '-W', '-n', ATIVIDADE);
-  await espera(25000);
-  tela('1-abertura');
-
+  await espera(8000);
   const url = await conectar();
+  const carregou = await esperarPagina(90);
+  await espera(3000);
+  tela('1-abertura');
   log('Endereço aberto: ' + url);
   confere(/^https:\/\/[a-z0-9-]+\.github\.io\/[^/]+\//.test(url), 'abre o site do app no GitHub Pages');
-  confere((await js('document.title')) === 'EURONAV Produção', 'página do EURONAV carregada');
+  confere(carregou, 'página do EURONAV carregada');
   confere((await js('!!window.__euronavAndroid && typeof AndroidApp')) === 'object', 'ponte com o Android ativa');
   confere(String(await js('document.body.innerText')).includes('Acesso restrito'), 'sem chave mostra "Acesso restrito"');
   confere(String(await js('navigator.userAgent')).includes('EuronavAndroid'), 'identificação do app no navegador');
 
   // chave falsa só para liberar as telas (não acessa dado nenhum)
   await js(`localStorage.setItem('euronav-nuvem', JSON.stringify({dono:'teste-sem-acesso-euronav',repo:'repo-inexistente',token:'invalido'})); setTimeout(()=>location.reload(),100); 'ok'`);
-  await espera(12000);
+  await espera(4000);
   await conectar();
+  await esperarPagina(60);
+  await espera(4000);
   confere((await js('!!window.__euronavAndroid')) === true, 'ponte ativa de novo depois de recarregar');
   const texto = String(await js('document.body.innerText'));
   confere(texto.includes('RDO') && !texto.includes('Acesso restrito'), 'tela inicial com os módulos');
