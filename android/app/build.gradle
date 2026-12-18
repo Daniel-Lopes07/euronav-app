@@ -1,0 +1,55 @@
+plugins {
+    id 'com.android.application'
+}
+
+// O endereço do site vem da compilação (-PappUrl=...), para o código não ter nomes de pessoas.
+def enderecoApp = (project.findProperty('appUrl') ?: '').toString()
+def codigoVersao = (project.findProperty('versionCode') ?: '1').toString().toInteger()
+def nomeVersao = (project.findProperty('versionName') ?: '1.0').toString()
+
+android {
+    namespace 'app.euronav.producao'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'app.euronav.producao'
+        minSdk 24
+        targetSdk 34
+        versionCode codigoVersao
+        versionName nomeVersao
+        buildConfigField 'String', 'APP_URL', "\"${enderecoApp}\""
+        resValue 'string', 'app_name', 'EURONAV'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'regras.pro'
+        }
+        debug {
+            // versão de teste: instala ao lado da oficial sem conflito
+            applicationIdSuffix '.teste'
+            versionNameSuffix '-teste'
+            resValue 'string', 'app_name', 'EURONAV teste'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+}

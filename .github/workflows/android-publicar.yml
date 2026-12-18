@@ -1,0 +1,32 @@
+# Publica o APK assinado (android/dist/EURONAV.apk) como versão "Latest".
+# Link fixo para baixar: https://github.com/<dono>/<repo>/releases/latest/download/EURONAV.apk
+name: App Android - publicar
+
+on:
+  push:
+    paths:
+      - 'android/dist/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publicar versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          VERSAO=$(tr -d '[:space:]' < android/dist/versao.txt)
+          TAG="android-v${VERSAO}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" android/dist/EURONAV.apk --clobber
+          else
+            gh release create "$TAG" android/dist/EURONAV.apk --target "$GITHUB_SHA" --latest \
+              --title "App Android EURONAV ${VERSAO}" --notes-file android/dist/NOTAS.md
+          fi
