@@ -38,7 +38,7 @@ android {
         }
         // igual à oficial (mesmo código reduzido), mas com DevTools ligado para o teste no emulador;
         // instala ao lado da oficial sem conflito
-        teste {
+        emulador {
             initWith release
             debuggable true
             signingConfig signingConfigs.debug

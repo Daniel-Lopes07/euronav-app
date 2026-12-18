@@ -47,12 +47,12 @@ jobs:
           DONO=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
           REPO="${GITHUB_REPOSITORY#*/}"
           VERSAO="1.0.${GITHUB_RUN_NUMBER}"
-          gradle --no-daemon --stacktrace assembleRelease assembleTeste \
+          gradle --no-daemon --stacktrace assembleRelease assembleEmulador \
             -PappUrl="https://${DONO}.github.io/${REPO}/" \
             -PversionCode="${GITHUB_RUN_NUMBER}" -PversionName="${VERSAO}" 2>&1 | tee "$GITHUB_WORKSPACE/compilacao.log"
           mkdir -p "$GITHUB_WORKSPACE/saida"
           cp app/build/outputs/apk/release/app-release-unsigned.apk "$GITHUB_WORKSPACE/saida/EURONAV-${VERSAO}-sem-assinatura.apk"
-          cp app/build/outputs/apk/teste/app-teste.apk "$GITHUB_WORKSPACE/saida/EURONAV-teste.apk"
+          cp app/build/outputs/apk/emulador/app-emulador.apk "$GITHUB_WORKSPACE/saida/EURONAV-teste.apk"
 
       - uses: actions/upload-artifact@v4
         with:
