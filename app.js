@@ -58,7 +58,25 @@ const MATERIAIS = [
   ['Coremat 5mm', 'm', [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]],
   ['Cola VE tipo A GT 60', 'kg', [5, 10, 0, 0, 2, 2, 4, 0, 0, 1, 1, 1, 1, 2]],
 ];
-const OPCIONAIS = ['Flutuante amarelo', 'Kit inox premium', 'Capota rígida', 'Capota de proa', 'Mesa de proa', 'Banco Rivali', '1 motor', '2 motores'];
+// características que o cliente escolhe no configurador do site da EURONAV
+const CORES_BARCO = [
+  ['estofado', 'Estofado', ['Branco Ultra', 'Ice Gray', 'Marfim', 'Areia', 'Caramelo', 'Cinza Arizona', 'Pueblo', 'Taupe']],
+  ['piso', 'Piso em EVA', ['Cinza', 'Madeira', 'Ocre', 'Preto']],
+  ['listras', 'Listras do piso', ['Branco']],
+  ['capotas', 'Capotas', ['Cinza', 'Bege', 'Azul', 'Verde', 'Vinho', 'Linen', 'Silver', 'Captain Navy', 'Oyster', 'Cadet Grey', 'Black', 'Natural', 'Blue Chine']],
+  ['tubulao', 'Tubulões (flutuante)', [['PVC Sansuy', ['Cinza claro', 'Azul marinho', 'Azul royal', 'Preto', 'Vermelho', 'Verde', 'Bege']], ['Hypalon Orca', ['Ice white', 'Off white', 'Yellow Colorado', 'Colonial', 'Purple NB']]]],
+  ['motor', 'Motor', ['Mercury 150 hp', 'Mercury 200 hp', 'Yamaha 150 hp', 'Yamaha 200 hp']],
+];
+// opcionais em grupos (como no configurador); os da linha de produção continuam valendo para as peças
+const GRUPOS_OPCIONAIS = [
+  ['Kit Conforto', ['Kit Conforto (vaso elétrico, ducha, amortecedores inox)']],
+  ['Kit Lazer', ['Pia e fogão', 'Churrasqueira a gás com tábua e suporte', 'Caixa térmica 26,5 L']],
+  ['Kit Fundeio', ['Kit Fundeio (guincho elétrico, corrente inox, trava, cabo 10 m)']],
+  ['Extras', ['Capota de proa', 'Carreta de encalhe']],
+  ['Navegação', ['GPS no console', 'VesselView (painel com GPS integrado)']],
+  ['Peças e montagem', ['Mesa de proa', 'Banco Rivali', 'Kit inox premium', 'Capota rígida', '1 motor', '2 motores']],
+];
+const OPCIONAIS = GRUPOS_OPCIONAIS.flatMap(g => g[1]);
 // peças que só entram no barco quando o opcional é escolhido (ajustável)
 const PECAS_POR_OPCIONAL = { 'Banco Rivali': ['Banco Rivali', 'Tampa banco Rivali'], 'Mesa de proa': ['Mesas'] };
 const FUNCOES = ['Marceneiro', 'Acabador', 'Laminador', 'Ajudante', 'Montador'];
@@ -256,6 +274,20 @@ function marcarSync() {
   e.className = 'sync ' + (ok ? 'ok' : 'off');
   e.title = c ? (nuvemOk ? 'Sincronizado na nuvem (GitHub)' : 'Nuvem configurada, mas sem conexão: dados guardados neste aparelho')
     : (servidorOk ? 'Sincronizado com o servidor local' : 'Sem servidor nem nuvem: dados só neste aparelho');
+}
+
+// cadastro da embarcação: cores, motor e opcionais
+const resumoCores = b => CORES_BARCO.filter(([k]) => (b.config || {})[k]).map(([k, rot]) => rot.split(' (')[0] + ': ' + b.config[k]).join(' · ');
+function htmlCaracteristicas(b) {
+  const c = b.config || {}, id = b.id;
+  const opcoes = (lista, v) => lista.map(o => Array.isArray(o) ? `<optgroup label="${esc(o[0])}">${o[1].map(x => { const val = o[0].split(' ')[0] + ' · ' + x; return `<option value="${esc(val)}" ${val === v ? 'selected' : ''}>${esc(x)}</option>`; }).join('')}</optgroup>`
+    : `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('');
+  const legado = (b.opcionais || []).filter(o => !OPCIONAIS.includes(o));
+  return `<label class="campo"><span>Nome do barco (opcional)</span><input type="text" value="${esc(c.nome || '')}" placeholder="aparece nos tubulões, na proa" onchange="A.barcoCfg('${id}','nome',this.value.trim())"></label>
+    <div class="grade-cfg">${CORES_BARCO.map(([k, rot, lista]) => `<label class="campo"><span>${rot}</span><select onchange="A.barcoCfg('${id}','${k}',this.value)"><option value="">—</option>${opcoes(lista, c[k])}</select></label>`).join('')}</div>
+    <p class="muted" style="margin:0 0 8px">De série: mesa e solário na proa, banheiro com vaso sanitário manual.</p>
+    ${GRUPOS_OPCIONAIS.map(([g, its]) => `<div class="grupo-opc"><span class="rot">${g}</span><div class="chips">${its.map(o => `<span class="chip ${(b.opcionais || []).includes(o) ? 'on' : ''}" onclick="A.opcional('${id}','${esc(o)}')">${esc(o)}</span>`).join('')}</div></div>`).join('')}
+    ${legado.length ? `<div class="grupo-opc"><span class="rot">Outros</span><div class="chips">${legado.map(o => `<span class="chip on" onclick="A.opcional('${id}','${esc(o)}')">${esc(o)}</span>`).join('')}</div></div>` : ''}`;
 }
 
 // ---------- consultas ----------
@@ -1214,7 +1246,7 @@ PAGINAS.controle = {
       ${S.barcos.length ? S.barcos.map(b => { const p = progressoBarco(b); return `<a href="#controle/${b.id}" style="text-decoration:none;color:inherit"><div class="tarefa" style="grid-template-columns:1fr auto">
         <div class="t-titulo">${esc(b.inscricao || 's/ inscrição')} · ${esc(b.modelo)} ${b.cliente ? '<span class="muted">· ' + esc(b.cliente) + '</span>' : ''}</div>
         <div>${p == null ? '<span class="muted">sem cronograma</span>' : p + '%'}</div>
-        <div class="t-desc" style="grid-column:1/3">${(b.opcionais || []).map(o => `<span class="tag">${esc(o)}</span>`).join('')}</div>
+        <div class="t-desc" style="grid-column:1/3">${resumoCores(b) ? `<span class="muted">${esc(resumoCores(b))}</span> ` : ''}${(b.opcionais || []).map(o => `<span class="tag">${esc(o)}</span>`).join('')}</div>
         <div class="t-meta" style="grid-column:1/3"><span><span class="rot">Entrega prevista</span>${fmt(b.entrega)}</span><span><span class="rot">Peças</span>${pecasDoBarco(b).length}</span></div>
       </div></a>`; }).join('') : '<p class="muted">Nenhum barco cadastrado. Clique em “+ Novo barco”.</p>'}
     </div>
@@ -1243,8 +1275,7 @@ PAGINAS.controle = {
         <label class="campo"><span>Entrega prevista</span><input type="date" value="${b.entrega || ''}" onchange="A.barcoCampo('${id}','entrega',this.value)"></label>
       </div>
       <datalist id="modelos"><option value="Rivali 750"><option value="Euro Sette"></datalist>
-      <label class="campo"><span>Características / opcionais</span></label>
-      <div class="chips">${OPCIONAIS.map(o => `<span class="chip ${(b.opcionais || []).includes(o) ? 'on' : ''}" onclick="A.opcional('${id}','${esc(o)}')">${esc(o)}</span>`).join('')}</div>
+      ${htmlCaracteristicas(b)}
     </div>
 
     <div class="secao"><h2>Peças · plano de laminação · resina · gel <span class="acoes"><button class="btn prim peq" onclick="A.gerarCronograma('${id}')">Gerar / atualizar cronograma</button></span></h2>
@@ -1589,15 +1620,15 @@ const A = window.A = {
       <div class="linha"><label class="campo"><span>Nº de inscrição</span><input type="text" id="mInsc"></label>
       <label class="campo"><span>Modelo</span><input type="text" id="mMod" list="modelosN" value="Rivali 750"><datalist id="modelosN"><option value="Rivali 750"><option value="Euro Sette"></datalist></label></div>
       <div class="linha"><label class="campo"><span>Cliente</span><input type="text" id="mCli"></label><label class="campo"><span>Entrega prevista</span><input type="date" id="mEnt"></label></div>
-      <label class="campo"><span>Características</span></label>
-      <div class="chips" id="mOpc">${OPCIONAIS.map(o => `<span class="chip" onclick="this.classList.toggle('on')">${esc(o)}</span>`).join('')}</div>
+      <p class="muted">As cores, o motor e os opcionais escolhidos pelo cliente são preenchidos na página do barco, logo depois de criar.</p>
       <div class="rodape-acoes" style="margin-top:14px"><button class="btn" onclick="fecharModal()">Cancelar</button><button class="btn prim" onclick="A._salvaBarco()">Criar</button></div>`);
   },
   _salvaBarco() {
-    const b = { id: uid(), inscricao: val('mInsc'), modelo: val('mMod'), cliente: val('mCli'), entrega: val('mEnt'), opcionais: [...document.querySelectorAll('#mOpc .chip.on')].map(c => c.textContent), pecas: {}, colaboradores: [], intercorrencias: [] };
+    const b = { id: uid(), inscricao: val('mInsc'), modelo: val('mMod'), cliente: val('mCli'), entrega: val('mEnt'), opcionais: [], config: {}, pecas: {}, colaboradores: [], intercorrencias: [] };
     S.barcos.push(b); salvar(); fecharModal(); location.hash = '#controle/' + b.id;
   },
   barcoCampo(id, k, v) { barco(id)[k] = v; salvar(); if (k === 'inscricao' || k === 'modelo') $('#tituloPagina').textContent = 'Controle · ' + (barco(id).inscricao || v); },
+  barcoCfg(id, k, v) { const b = barco(id); b.config = b.config || {}; if (v) b.config[k] = v; else delete b.config[k]; salvar(); render(); },
   opcional(id, o) { const b = barco(id); b.opcionais = b.opcionais || []; b.opcionais = b.opcionais.includes(o) ? b.opcionais.filter(x => x !== o) : [...b.opcionais, o]; salvar(); render(); },
   peca(id, p, k, v) { const b = barco(id); b.pecas = b.pecas || {}; (b.pecas[p] = b.pecas[p] || {})[k] = v; salvar(); },
   gerarCronograma(id) {
