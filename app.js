@@ -1008,7 +1008,7 @@ function tabelaMapeamento() {
     <tr><th colspan="5">Total${fm ? ' · ' + esc(fm) : ' da embarcação'}</th><th class="num">${h(soma(vis, m => m.horas)) || '0h'}</th><th class="num">${h(soma(vis, hh)) || '0h'}</th><th></th></tr></table></div>`;
 }
 // arrastar (mouse ou dedo) uma linha do mapeamento para outra posição
-function arrastarMacro(ev, id) {
+function arrastarMacro(ev, id, acao = 'macroMover') {
   ev.preventDefault();
   const linha = ev.target.closest('tr'); linha.classList.add('arrastando');
   let alvo = null, depois = false, rolar = 0;
@@ -1023,7 +1023,7 @@ function arrastarMacro(ev, id) {
   };
   const timer = setInterval(() => rolar && scrollBy(0, rolar), 30);
   const soltar = () => { clearInterval(timer); removeEventListener('pointermove', mover); removeEventListener('pointerup', soltar); removeEventListener('pointercancel', soltar);
-    limpar(); linha.classList.remove('arrastando'); if (alvo) A.macroMover(id, alvo, depois); };
+    limpar(); linha.classList.remove('arrastando'); if (alvo) A[acao](id, alvo, depois); };
   addEventListener('pointermove', mover); addEventListener('pointerup', soltar); addEventListener('pointercancel', soltar);
 }
 // código segue a ordem dentro de cada molde: prefixo do molde (C, V, PF…) + 01, 02…
@@ -1035,7 +1035,141 @@ function renumerarMacros(moldes) {
     const p = Object.keys(pref).sort((a, b) => pref[b] - pref[a])[0] || norm(mo).replace(/[^A-Z]/gi, '').slice(0, 1).toUpperCase() || 'M';
     ms.forEach((m, i) => { m.codigo = p + String(i + 1).padStart(2, '0'); });
   });
-}function tabelaMacros(barcoId) {
+}
+// ---------- mapeamento por posto de trabalho (layout da fábrica) + GBO ----------
+// Os postos são fixos (layout da fábrica); as atividades de cada posto podem ser alteradas.
+// Fluxo da ENTRADA (direita) para a SAÍDA (esquerda): moldes em paralelo, depois rebarba, acabamento, montagem e expedição.
+const POSTOS = [
+  { id: 'componentes', nome: 'Moldes componentes', curto: 'Componentes', molde: true, caixa: [1215, 19, 146, 112] },
+  { id: 'casco', nome: 'Molde casco', curto: 'Casco', molde: true, caixa: [1072, 81, 112, 45] },
+  { id: 'contracasco', nome: 'Molde contra-casco', curto: 'Contra-casco', molde: true, caixa: [946, 81, 112, 45] },
+  { id: 'conves', nome: 'Molde convés', curto: 'Convés', molde: true, caixa: [1072, 26, 112, 48] },
+  { id: 'sede', nome: 'Molde sede', curto: 'Sede', molde: true, caixa: [946, 26, 112, 46] },
+  { id: 'rebarba', nome: 'Rebarba / junção', curto: 'Rebarba/junção', caixa: [744, 19, 144, 112] },
+  { id: 'acabamento', nome: 'Acabamento', curto: 'Acabamento', caixa: [511, 19, 145, 112] },
+  { id: 'montagem', nome: 'Montagem + mecânica', curto: 'Montagem', caixa: [286, 19, 145, 112] },
+  { id: 'expedicao', nome: 'Expedição + testes', curto: 'Expedição', caixa: [60, 19, 145, 112] },
+  { id: 'flutuante', nome: 'Processo do flutuante', curto: 'Flutuante', reservada: true, caixa: [161, 191, 1059, 109] },
+];
+// atividades iniciais em ordem cronológica (moldes: do mapeamento de macro-processos; componentes = um único bloco)
+const ATIVIDADES_PADRAO = {
+  componentes: [['Pintura', 2], ['Skin Coat', 3], ['Laminação média', 3], ['Laminação final', 3], ['Desmolde', 2]],
+  casco: [['Pintura', 2], ['Skin-coat', 3], ['Preparação da infusão', 3], ['Infusão', 2], ['Retirada material infusão', 2]],
+  contracasco: [['Pintura', 2], ['Skin Coat', 3], ['Laminação média', 3], ['Laminação final', 3]],
+  conves: [['Pintura', 2], ['Skin Coat', 3], ['Laminação média', 3], ['Laminação PET/reforços', 3], ['Laminação final', 3], ['Desmolde', 2]],
+  sede: [['Pintura', 2], ['Skin Coat', 3], ['Laminação média', 3], ['Laminação final', 3], ['Desmolde', 2]],
+  rebarba: [['Rebarba das peças'], ['Junção casco + contra-casco'], ['Junção convés + sede'], ['Laminação das junções']],
+  acabamento: [['Lixamento'], ['Correção com massa / gel'], ['Polimento'], ['Limpeza']],
+  montagem: [['Instalação elétrica'], ['Instalação hidráulica'], ['Montagem de ferragens e acessórios'], ['Motorização / mecânica'], ['Estofados']],
+  expedicao: [['Testes de estanqueidade'], ['Testes elétricos e de motor'], ['Inspeção final'], ['Limpeza e expedição']],
+  flutuante: [],
+};
+// não grava ao criar: só quando algo for alterado (evita carimbar uma cópia vazia como mais nova)
+function postos() {
+  if (!S.postos) S.postos = { versao: 1, takt: 7, lead: 22, horasDia: 528, atividades: Object.fromEntries(POSTOS.map(p => [p.id, (ATIVIDADES_PADRAO[p.id] || []).map(([nome, efetivo]) => ({ id: uid(), nome, efetivo: efetivo ?? '', horas: null }))])) };
+  POSTOS.forEach(p => { S.postos.atividades[p.id] = S.postos.atividades[p.id] || []; });
+  return S.postos;
+}
+const ativDe = pid => postos().atividades[pid];
+const ativPorId = id => { for (const p of POSTOS) { const a = ativDe(p.id).find(x => x.id === id); if (a) return [p.id, a]; } return []; };
+const minPosto = pid => ativDe(pid).reduce((s, a) => s + (a.horas || 0), 0);
+const diasDe = min => min / (postos().horasDia || 528);
+const numD = (n, c = 1) => n.toLocaleString('pt-BR', { minimumFractionDigits: c, maximumFractionDigits: c });
+// lead time estimado: moldes trabalham em paralelo (vale o mais demorado) + postos em sequência
+function leadEstimado() {
+  const moldes = POSTOS.filter(p => p.molde).map(p => minPosto(p.id));
+  const seq = POSTOS.filter(p => !p.molde && !p.reservada).reduce((s, p) => s + minPosto(p.id), 0);
+  return diasDe(Math.max(0, ...moldes) + seq);
+}
+const CORES_GBO = ['#3a5a99', '#6b8fd1', '#1f3a5f', '#8fb0e6', '#2c6e8f', '#5aa0c0', '#45628f', '#9ab8d8'];
+function svgLayout() {
+  const cfg = postos();
+  const caixa = p => { const [x, y, w, h] = p.caixa; const min = minPosto(p.id), d = diasDe(min);
+    const cor = !min ? '#fff' : d > cfg.takt ? '#fde2df' : '#e3f1e7';
+    const nome = p.reservada ? 'ÁREA RESERVADA PARA O PROCESSO DO FLUTUANTE' : p.nome.toUpperCase();
+    const pequeno = h < 60;
+    return `<g class="posto-area" onclick="irPosto('${p.id}')"><title>${esc(p.nome)}: ver atividades</title>
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${cor}" stroke="#222" stroke-width="1.2"/>
+      <text x="${x + w / 2}" y="${y + h / 2 - (pequeno ? 3 : 6)}" text-anchor="middle" font-size="${pequeno ? 11 : 13}" font-weight="600">${esc(nome)}</text>
+      <text x="${x + w / 2}" y="${y + h / 2 + (pequeno ? 12 : 14)}" text-anchor="middle" font-size="${pequeno ? 11 : 12}" fill="#555">${min ? numD(d) + ' dias · ' + fmtHoras(min) : ativDe(p.id).length + ' atividades'}</text></g>`; };
+  return `<svg class="layout-fabrica" viewBox="-6 -6 1392 352" xmlns="http://www.w3.org/2000/svg" font-family="Barlow, Segoe UI, sans-serif">
+    <rect x="0" y="0" width="1380" height="318" fill="#fafbfc" stroke="#222" stroke-width="2"/>
+    <rect x="61" y="143" width="1252" height="168" fill="none" stroke="#999" stroke-dasharray="4 3"/>
+    ${POSTOS.map(caixa).join('')}
+    <defs><marker id="seta" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#3a5a99"/></marker></defs>
+    <line x1="1290" y1="160" x2="90" y2="160" stroke="#3a5a99" stroke-width="2" stroke-dasharray="8 5" marker-end="url(#seta)"/>
+    <text x="1310" y="334" text-anchor="middle" font-size="12" font-weight="600">ENTRADA</text>
+    <text x="111" y="334" text-anchor="middle" font-size="12" font-weight="600">SAÍDA</text>
+  </svg>`;
+}
+function svgGBO() {
+  const cfg = postos();
+  const ps = POSTOS.filter(p => !p.reservada || ativDe(p.id).length);
+  const dias = ps.map(p => diasDe(minPosto(p.id)));
+  const topo = Math.max(cfg.takt * 1.4, ...dias.map(d => d * 1.1), 1);
+  const W = 1000, H = 380, ml = 46, mb = 70, mt = 24, larg = (W - ml - 10) / ps.length, alt = H - mb - mt;
+  const y = d => mt + alt - d / topo * alt;
+  const passo = topo > 20 ? 5 : topo > 10 ? 2 : 1;
+  const grade = []; for (let d = 0; d <= topo; d += passo) grade.push(`<line x1="${ml}" x2="${W - 10}" y1="${y(d)}" y2="${y(d)}" stroke="#e5e7eb"/><text x="${ml - 6}" y="${y(d) + 4}" text-anchor="end" font-size="11" fill="#6b7280">${d}</text>`);
+  const barras = ps.map((p, i) => { const x = ml + i * larg + larg * 0.18, w = larg * 0.64; let acum = 0;
+    const segs = ativDe(p.id).filter(a => a.horas).map((a, k) => { const d = diasDe(a.horas), y1 = y(acum + d), h = y(acum) - y1; acum += d;
+      return `<rect x="${x}" y="${y1}" width="${w}" height="${Math.max(h, 0.5)}" fill="${CORES_GBO[k % CORES_GBO.length]}" stroke="#fff" stroke-width="0.8"><title>${esc(p.nome)} · ${esc(a.nome)}: ${fmtHoras(a.horas)} (${numD(d, 2)} dias)</title></rect>${h > 13 && w > 40 ? `<text x="${x + w / 2}" y="${y1 + h / 2 + 4}" text-anchor="middle" font-size="10" fill="#fff" pointer-events="none">${esc(a.nome.length > w / 6 ? a.nome.slice(0, Math.floor(w / 6) - 1) + '…' : a.nome)}</text>` : ''}`; }).join('');
+    const d = dias[i], acima = d > cfg.takt;
+    const rot = p.curto.split('/');
+    return `<g class="posto-area" onclick="irPosto('${p.id}')">${segs}
+      ${d ? `<text x="${x + w / 2}" y="${y(d) - 6}" text-anchor="middle" font-size="12" font-weight="700" fill="${acima ? '#b3261e' : '#1e7a3c'}">${numD(d)} d</text>` : `<text x="${x + w / 2}" y="${y(0) - 8}" text-anchor="middle" font-size="10" fill="#9ca3af">sem tempo</text>`}
+      ${rot.map((r, k) => `<text x="${x + w / 2}" y="${H - mb + 18 + k * 13}" text-anchor="middle" font-size="12">${esc(r)}${k < rot.length - 1 ? '/' : ''}</text>`).join('')}
+      ${d ? `<text x="${x + w / 2}" y="${H - mb + 18 + rot.length * 13 + 2}" text-anchor="middle" font-size="10" fill="#6b7280">${Math.round(d / cfg.takt * 100)}% do takt</text>` : ''}</g>`; }).join('');
+  return `<svg class="gbo" viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="Barlow, Segoe UI, sans-serif">
+    ${grade.join('')}<text x="12" y="${mt + alt / 2}" font-size="11" fill="#6b7280" transform="rotate(-90 12 ${mt + alt / 2})" text-anchor="middle">dias</text>
+    <line x1="${ml}" x2="${W - 10}" y1="${y(0)}" y2="${y(0)}" stroke="#111"/>
+    ${barras}
+    <line x1="${ml}" x2="${W - 10}" y1="${y(cfg.takt)}" y2="${y(cfg.takt)}" stroke="#b3261e" stroke-width="2" stroke-dasharray="7 4"/>
+    <text x="${W - 12}" y="${y(cfg.takt) - 6}" text-anchor="end" font-size="12" font-weight="700" fill="#b3261e">Takt time ${numD(cfg.takt, 0)} dias</text>
+  </svg>`;
+}
+function tabelaPosto(p) {
+  const its = ativDe(p.id);
+  const hh = a => (a.horas || 0) * (+a.efetivo || 0);
+  const soma = fn => its.reduce((s, a) => s + (fn(a) || 0), 0);
+  const inp = (a, k, val, w, al = 'left', ph = '') => `<input type="text" style="width:${w}px;text-align:${al}" value="${esc(val)}" placeholder="${ph}" onchange="A.ativCampo('${a.id}','${k}',this.value)">`;
+  const min = minPosto(p.id), d = diasDe(min), takt = postos().takt;
+  return `<div class="secao posto" id="posto-${p.id}"><h2><span>${esc(p.nome)}${p.reservada ? ' <span class="muted" style="font-weight:400">(área reservada)</span>' : ''}</span>
+      <span class="acoes"><button class="btn peq" onclick="irPosto('topo')">↑ Layout / GBO</button><button class="btn peq prim" onclick="A.ativNova('${p.id}')">+ Atividade</button></span></h2>
+    ${its.length ? `<div class="rolagem"><table class="tab mapa"><tr><th></th><th>#</th><th>Atividade</th><th class="num">Efetivo</th><th class="num">Horas</th><th class="num">Dias</th><th class="num">Homem-hora</th><th></th></tr>
+    ${its.map((a, i) => `<tr data-mid="${a.id}"><td class="arrasta" title="Arraste para mudar a ordem" onpointerdown="arrastarMacro(event,'${a.id}','ativMover')">⠿</td><td class="muted">${i + 1}</td>
+      <td>${inp(a, 'nome', a.nome, 230)}</td><td class="num">${inp(a, 'efetivo', a.efetivo ?? '', 54, 'right')}</td>
+      <td class="num">${inp(a, 'horas', a.horas ? fmtHoras(a.horas) : '', 72, 'right', 'a definir')}</td>
+      <td class="num">${a.horas ? numD(diasDe(a.horas), 2) : ''}</td><td class="num">${hh(a) ? fmtHoras(Math.round(hh(a))) : ''}</td>
+      <td><button class="x" onclick="A.ativDel('${a.id}')">×</button></td></tr>`).join('')}
+    <tr><th colspan="4">Total do posto</th><th class="num">${min ? fmtHoras(min) : '—'}</th><th class="num" style="color:${!min ? 'inherit' : d > takt ? 'var(--vermelho)' : 'var(--verde)'}">${min ? numD(d, 2) : '—'}</th><th class="num">${soma(hh) ? fmtHoras(Math.round(soma(hh))) : '—'}</th><th></th></tr></table></div>
+    ${min ? `<p class="muted" style="margin:6px 0 0">${d > takt ? `<span class="alerta">Acima do takt time em ${numD(d - takt)} dias</span>` : `Folga de ${numD(takt - d)} dias em relação ao takt time`} (${Math.round(d / takt * 100)}% do takt).</p>` : ''}`
+    : '<p class="muted">Nenhuma atividade cadastrada neste posto. Clique em “+ Atividade”.</p>'}
+  </div>`;
+}
+function irPosto(id) { const el = document.getElementById(id === 'topo' ? 'mapa-postos' : 'posto-' + id); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+function htmlPostos() {
+  const cfg = postos(), lead = leadEstimado();
+  const semTempo = POSTOS.filter(p => !p.reservada && !minPosto(p.id)).length;
+  const num = (k, v, w = 60) => `<input type="text" style="width:${w}px;text-align:right" value="${esc(v)}" onchange="A.postoCfg('${k}',this.value)">`;
+  return `<div class="secao" id="mapa-postos"><h2>Mapeamento por posto de trabalho</h2>
+      <p class="muted" style="margin-top:0">Clique em uma área do layout para ir até as atividades dela. Os postos são fixos; as atividades, o efetivo e as horas de cada posto podem ser alterados. Horas aceitam 12 · 12,5 · 12h30.</p>
+      <div class="rolagem">${svgLayout()}</div>
+      <div class="linha legenda-layout"><span class="fixo"><i style="background:#e3f1e7"></i>dentro do takt</span><span class="fixo"><i style="background:#fde2df"></i>acima do takt</span><span class="fixo"><i style="background:#fff"></i>sem tempo lançado</span></div>
+    </div>
+    <div class="secao" id="gbo"><h2>GBO · Gráfico de Balanceamento Operacional</h2>
+      <div class="linha" style="margin-bottom:6px">
+        <label class="campo fixo"><span>Takt time (dias)</span>${num('takt', numD(cfg.takt, 0))}</label>
+        <label class="campo fixo"><span>Lead time meta (dias)</span>${num('lead', numD(cfg.lead, 0))}</label>
+        <label class="campo fixo"><span>Horas por dia</span>${num('horasDia', fmtHoras(cfg.horasDia), 70)}</label>
+        <div class="kpi fixo"><span>Lead time estimado</span><b style="color:${!lead ? 'inherit' : lead > cfg.lead ? 'var(--vermelho)' : 'var(--verde)'}">${lead ? numD(lead) + ' dias' : '—'}</b></div>
+      </div>
+      <div class="rolagem">${svgGBO()}</div>
+      <p class="muted" style="margin:6px 0 0">Cada barra é um posto, com as atividades empilhadas na ordem em que acontecem. A linha vermelha é o takt time (${numD(cfg.takt, 0)} dias). Lead time estimado = molde mais demorado (os moldes trabalham em paralelo) + rebarba/junção + acabamento + montagem + expedição, meta de ${numD(cfg.lead, 0)} dias.${semTempo ? ` Ainda falta lançar o tempo de ${semTempo} posto${semTempo > 1 ? 's' : ''}.` : ''} O gráfico se atualiza sozinho quando as horas mudam.</p>
+    </div>
+    ${POSTOS.map(tabelaPosto).join('')}`;
+}
+function tabelaMacros(barcoId) {
   const hm = horasMacro(barcoId);
   const itens = macros();
   const b = barcoId ? barco(barcoId) : null;
@@ -1083,14 +1217,7 @@ PAGINAS.controle = {
         <div class="t-meta" style="grid-column:1/3"><span><span class="rot">Entrega prevista</span>${fmt(b.entrega)}</span><span><span class="rot">Peças</span>${pecasDoBarco(b).length}</span></div>
       </div></a>`; }).join('') : '<p class="muted">Nenhum barco cadastrado. Clique em “+ Novo barco”.</p>'}
     </div>
-    <div class="secao"><h2>Mapeamento de macro-processos <span class="acoes">${MAPA_COMPARTILHADO ? '<button class="btn peq" onclick="A.publicarMapa()">Compartilhar link</button>' : ''}<button class="btn peq prim" onclick="A.macroNovo()">+ Processo</button></span></h2>
-      <div class="linha" style="margin-bottom:8px">
-        <label class="campo"><span>Data</span><input type="date" value="${S.macros ? S.macros.data : hoje()}" onchange="macros();S.macros.data=this.value;salvar()"></label>
-        <label class="campo"><span>Autor</span><input type="text" value="${esc(S.macros ? S.macros.autor : '')}" onchange="macros();S.macros.autor=this.value;salvar()"></label>
-      </div>
-      <p class="muted">Controle para o balanceamento inicial da linha: valores digitados aqui, independentes do quadro de horário. Homem-hora = efetivo × horas.</p>
-      ${tabelaMapeamento()}
-    </div>
+    ${htmlPostos()}
     <details class="secao"><summary>Material para 1 barco (planilha base)</summary>
       <div class="rolagem"><table class="tab"><tr><th>Material</th><th>Un.</th>${PECAS.map(p => `<th class="num">${p}</th>`).join('')}</tr>
       ${S.materiais.map(m => `<tr><td>${esc(m.nome)}</td><td>${m.unid}</td>${PECAS.map(p => `<td class="num">${m.porPeca[p] ? fmtN(m.porPeca[p]) : ''}</td>`).join('')}</tr>`).join('')}</table></div>
@@ -1284,6 +1411,19 @@ const A = window.A = {
     m.molde = its[j].molde; its.splice(depois ? j + 1 : j, 0, m);
     renumerarMacros([...new Set([antigo, m.molde])]); salvar(); render();
   },
+  // atividades dos postos de trabalho (os postos são fixos)
+  ativCampo(id, k, v) { const [, a] = ativPorId(id); if (!a) return;
+    if (k === 'horas') { const min = lerHoras(v); if (String(v).trim() && min == null) { toast('Não entendi as horas: use 12, 12,5 ou 12h30'); render(); return; } a.horas = min; }
+    else if (k === 'efetivo') a.efetivo = String(v).trim() === '' ? '' : +String(v).replace(',', '.') || '';
+    else a.nome = String(v).trim() || a.nome;
+    salvar(); render(); },
+  ativNova(pid) { ativDe(pid).push({ id: uid(), nome: 'Nova atividade', efetivo: '', horas: null }); salvar(); render(); },
+  ativDel(id) { const [pid, a] = ativPorId(id); if (!a || !confirm(`Remover a atividade “${a.nome}”?`)) return; S.postos.atividades[pid] = ativDe(pid).filter(x => x.id !== id); salvar(); render(); },
+  ativMover(id, alvoId, depois) { const [pid] = ativPorId(id), [pa] = ativPorId(alvoId); if (!pid || pid !== pa || id === alvoId) return;
+    const l = ativDe(pid), [a] = l.splice(l.findIndex(x => x.id === id), 1); const j = l.findIndex(x => x.id === alvoId); l.splice(depois ? j + 1 : j, 0, a); salvar(); render(); },
+  postoCfg(k, v) { const c = postos();
+    const n = k === 'horasDia' ? lerHoras(v) : parseFloat(String(v).replace(',', '.'));
+    if (!n || n <= 0) { toast('Valor inválido'); render(); return; } c[k] = n; salvar(); render(); },
   macroDel(id) { if (!confirm('Remover este macro-processo do mapeamento?')) return; const mo = (macroPorId(id) || {}).molde; S.macros.itens = macros().filter(m => m.id !== id); renumerarMacros([mo]); salvar(); render(); },
   horMacro(d, cid, v) {
     const hd = S.horarios[d] = S.horarios[d] || {}; const h = hd[cid] = hd[cid] || {};
