@@ -1066,15 +1066,15 @@ const ATIVIDADES_PADRAO = {
 };
 // não grava ao criar: só quando algo for alterado (evita carimbar uma cópia vazia como mais nova)
 function postos() {
-  if (!S.postos) S.postos = { versao: 1, takt: 7, lead: 22, horasDia: 504, atividades: Object.fromEntries(POSTOS.map(p => [p.id, (ATIVIDADES_PADRAO[p.id] || []).map(([nome, efetivo]) => ({ id: uid(), nome, efetivo: efetivo ?? '', horas: null }))])) };
-  if (S.postos.horasDia === 528) S.postos.horasDia = 504; // jornada nova: seg-qui até 17:00, sex até 16:30 = 42h/semana
+  if (!S.postos) S.postos = { versao: 1, takt: 7, lead: 22, horasDia: 480, atividades: Object.fromEntries(POSTOS.map(p => [p.id, (ATIVIDADES_PADRAO[p.id] || []).map(([nome, efetivo]) => ({ id: uid(), nome, efetivo: efetivo ?? '', horas: null }))])) };
+  if (S.postos.horasDia === 528 || S.postos.horasDia === 504) S.postos.horasDia = 480; // GBO: dia de 8h
   POSTOS.forEach(p => { S.postos.atividades[p.id] = S.postos.atividades[p.id] || []; });
   return S.postos;
 }
 const ativDe = pid => postos().atividades[pid];
 const ativPorId = id => { for (const p of POSTOS) { const a = ativDe(p.id).find(x => x.id === id); if (a) return [p.id, a]; } return []; };
 const minPosto = pid => ativDe(pid).reduce((s, a) => s + (a.horas || 0), 0);
-const diasDe = min => min / (postos().horasDia || 504);
+const diasDe = min => min / (postos().horasDia || 480);
 const numD = (n, c = 1) => n.toLocaleString('pt-BR', { minimumFractionDigits: c, maximumFractionDigits: c });
 // lead time estimado: moldes trabalham em paralelo (vale o mais demorado) + postos em sequência
 function leadEstimado() {
