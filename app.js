@@ -67,7 +67,7 @@ const STATUS = ['Aberta', 'Em andamento', 'Concluída'];
 function padrao() {
   return {
     versao: 1, atualizadoEm: '',
-    config: { projeto: 'RIVALI 750/EURONAV', horario: '07:30 às 12:30 / 13:30 às 17:30', assinatura: '' },
+    config: { projeto: 'RIVALI 750/EURONAV', horario: '07:30 às 12:30 / 13:30 às 17:00', assinatura: '' },
     responsaveis: [], // nomes ficam nos dados (RDO › + Adicionar nome), não no código
     colaboradores: [], // cadastrados no Quadro de horário › Colaboradores (ficam nos dados, não no código)
     materiais: MATERIAIS.map(([nome, unid, q]) => ({ nome, unid, porPeca: Object.fromEntries(PECAS.map((p, i) => [p, q[i]])) })),
@@ -650,8 +650,8 @@ function minutosTrab(h) {
   let t = s - c; if (sa != null && ra != null) t -= (ra - sa);
   return Math.max(t, 0);
 }
-// saída padrão: 16:30 na sexta-feira, 17:30 nos outros dias
-const saidaPadrao = d => new Date(d + 'T12:00').getDay() === 5 ? '16:30' : '17:30';
+// saída padrão: 16:30 na sexta-feira, 17:00 de segunda a quinta
+const saidaPadrao = d => new Date(d + 'T12:00').getDay() === 5 ? '16:30' : '17:00';
 // pontos gerados automaticamente (vindos do RDO) em sextas passam para 16:30, uma vez
 function ajustarSextas() {
   if (S.config.sexta1630) return; let n = 0;
@@ -1066,14 +1066,15 @@ const ATIVIDADES_PADRAO = {
 };
 // não grava ao criar: só quando algo for alterado (evita carimbar uma cópia vazia como mais nova)
 function postos() {
-  if (!S.postos) S.postos = { versao: 1, takt: 7, lead: 22, horasDia: 528, atividades: Object.fromEntries(POSTOS.map(p => [p.id, (ATIVIDADES_PADRAO[p.id] || []).map(([nome, efetivo]) => ({ id: uid(), nome, efetivo: efetivo ?? '', horas: null }))])) };
+  if (!S.postos) S.postos = { versao: 1, takt: 7, lead: 22, horasDia: 504, atividades: Object.fromEntries(POSTOS.map(p => [p.id, (ATIVIDADES_PADRAO[p.id] || []).map(([nome, efetivo]) => ({ id: uid(), nome, efetivo: efetivo ?? '', horas: null }))])) };
+  if (S.postos.horasDia === 528) S.postos.horasDia = 504; // jornada nova: seg-qui até 17:00, sex até 16:30 = 42h/semana
   POSTOS.forEach(p => { S.postos.atividades[p.id] = S.postos.atividades[p.id] || []; });
   return S.postos;
 }
 const ativDe = pid => postos().atividades[pid];
 const ativPorId = id => { for (const p of POSTOS) { const a = ativDe(p.id).find(x => x.id === id); if (a) return [p.id, a]; } return []; };
 const minPosto = pid => ativDe(pid).reduce((s, a) => s + (a.horas || 0), 0);
-const diasDe = min => min / (postos().horasDia || 528);
+const diasDe = min => min / (postos().horasDia || 504);
 const numD = (n, c = 1) => n.toLocaleString('pt-BR', { minimumFractionDigits: c, maximumFractionDigits: c });
 // lead time estimado: moldes trabalham em paralelo (vale o mais demorado) + postos em sequência
 function leadEstimado() {
