@@ -157,3 +157,6 @@ svg.gbo .posto-area:hover rect { stroke: #fff; stroke-width: 0.8; opacity: .85; 
 .grade-cfg { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0 12px; }
 .grupo-opc { margin-bottom: 8px; }
 .grupo-opc > .rot { display: block; font-size: 12px; color: var(--suave); margin-bottom: 3px; text-transform: uppercase; letter-spacing: .03em; }
+
+/* Perfil somente visualização */
+body.leitura main::before { content: 'Somente visualização: você vê todas as abas, mas as alterações não são salvas.'; display: block; margin-bottom: 12px; padding: 8px 12px; border-radius: 8px; background: #fff7e6; border: 1px solid #f0c36d; color: #7a5200; font-size: 14px; }

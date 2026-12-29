@@ -123,6 +123,9 @@ let nuvemVisto = null;
 
 // ---- nuvem: arquivo db.json num repositório PRIVADO do GitHub (o token fica só neste aparelho) ----
 const nuvemCfg = () => { try { return JSON.parse(localStorage.getItem('euronav-nuvem') || 'null'); } catch { return null; } };
+// perfil somente visualização: chave do GitHub só de leitura; vê todas as abas e não grava nada (no computador da empresa vale sempre o acesso completo)
+const leitura = () => !!(nuvemCfg() || {}).leitura && !servidorOk;
+let baseLeitura = null, revertendo = false, avisoLeitura = 0, ultimoRevert = 0;
 const nuvemUrl = c => `https://api.github.com/repos/${c.dono}/${c.repo}/contents/db.json`;
 const nuvemHdr = (c, raw) => ({ Authorization: 'Bearer ' + c.token, Accept: raw ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' });
 async function nuvemSha_(c) {
@@ -157,6 +160,15 @@ async function nuvemGravar(c) {
     }
     nuvemSha = await nuvemSha_(c); r = await fetch(nuvemUrl(c), { method: 'PUT', headers: nuvemHdr(c), body: corpo(nuvemSha) });
   }
+  if (r.status === 403 && !servidorOk) { // chave só de leitura: passa para o perfil de visualização
+    // 403 por limite de uso do GitHub não é falta de permissão: mantém o perfil e tenta de novo na próxima gravação
+    const msg = await r.clone().text().catch(() => '');
+    if (r.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(msg)) throw new Error('GitHub 403 (limite de uso)');
+    // guarda a cópia deste aparelho como segurança antes de trocar pela da nuvem
+    try { localStorage.setItem('euronav-db-conflito', JSON.stringify(S)); } catch { }
+    localStorage.setItem('euronav-nuvem', JSON.stringify({ ...c, leitura: true })); const n = await nuvemLer(c); baseLeitura = JSON.stringify(n); S = n; marcarSync(); render();
+    toast('Esta chave é só de leitura: o app ficou no modo de visualização'); return;
+  }
   if (!r.ok) throw new Error('GitHub ' + r.status);
   nuvemSha = (await r.json()).content.sha; nuvemVisto = enviado;
 }
@@ -174,6 +186,8 @@ async function carregar() {
   } catch { }
   const c = nuvemCfg();
   if (c) { try { nuvemSha = await nuvemSha_(c); const n = await nuvemLer(c); nuvemVisto = n.atualizadoEm || null; fontes.push(n); nuvemOk = true; } catch (e) { console.warn(e); nuvemOk = false; } }
+  // visualização: vale só a cópia da nuvem, e nada é gravado
+  if (leitura()) { const n = fontes[fontes.length - 1]; S = n && n.versao ? n : (local && local.versao ? local : padrao()); baseLeitura = JSON.stringify(S); if (n && n.versao) salvarLocal(); marcarSync(); return; }
   // fica com a cópia mais recente entre aparelho, servidor local e nuvem
   let validas = [local, ...fontes].filter(x => x && x.versao);
   if (validas.some(x => volume(x) > 0)) validas = validas.filter(x => volume(x) > 0);
@@ -256,6 +270,15 @@ function recuperar(h) {
   }
 }
 function salvar() {
+  if (leitura()) { // desfaz qualquer alteração: volta para a cópia da nuvem
+    if (revertendo || !baseLeitura) return;
+    // gravação feita pela própria tela ao abrir (logo depois de desfazer): só volta os dados, sem redesenhar de novo
+    if (Date.now() - ultimoRevert < 1500) { S = JSON.parse(baseLeitura); return; }
+    revertendo = true; ultimoRevert = Date.now();
+    try { S = JSON.parse(baseLeitura); render(); } finally { revertendo = false; }
+    if (Date.now() - avisoLeitura > 4000) { avisoLeitura = Date.now(); toast('Acesso somente para visualização: alterações não são salvas'); }
+    return;
+  }
   S.atualizadoEm = new Date().toISOString();
   salvarLocal();
   clearTimeout(timerSalvar); timerSalvar = setTimeout(enviarServidor, 500);
@@ -268,7 +291,7 @@ async function enviarServidor() {
   marcarSync();
 }
 async function enviarNuvem() {
-  const c = nuvemCfg(); if (!c) return;
+  const c = nuvemCfg(); if (!c || leitura()) return;
   try { await nuvemGravar(c); nuvemOk = true; } catch (e) { console.warn(e); nuvemOk = false; }
   marcarSync();
 }
@@ -278,6 +301,8 @@ document.addEventListener('visibilitychange', async () => {
   const c = nuvemCfg(); if (document.hidden || !c || !S) return;
   try {
     const n = await nuvemLer(c);
+    if (leitura() && n.versao && n.atualizadoEm !== JSON.parse(baseLeitura || '{}').atualizadoEm) { baseLeitura = JSON.stringify(n); S = n; salvarLocal(); render(); toast('Atualizado com a nuvem'); return; }
+    if (leitura()) return;
     if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > S.atualizadoEm)) { S = n; nuvemSha = await nuvemSha_(c); nuvemVisto = n.atualizadoEm; salvarLocal(); render(); toast('Atualizado com a nuvem'); }
   } catch { }
 });
@@ -285,6 +310,7 @@ function marcarSync() {
   const e = $('#sync'); const c = nuvemCfg();
   const ok = c ? nuvemOk : servidorOk;
   e.className = 'sync ' + (ok ? 'ok' : 'off');
+  document.body.classList.toggle('leitura', leitura());
   e.title = c ? (nuvemOk ? 'Sincronizado na nuvem (GitHub)' : 'Nuvem configurada, mas sem conexão: dados guardados neste aparelho')
     : (servidorOk ? 'Sincronizado com o servidor local' : 'Sem servidor nem nuvem: dados só neste aparelho');
 }
@@ -374,10 +400,10 @@ PAGINAS.bloqueado = {
     $('#btnVoltar').hidden = true;
     $('#app').innerHTML = `<div class="secao" style="max-width:520px;margin:30px auto;text-align:center">
       <h2 style="justify-content:center">Acesso restrito</h2>
-      <p class="muted">Este aplicativo é de uso interno da EURONAV e está liberado só para o responsável.</p>
+      <p class="muted">Este aplicativo é de uso interno da EURONAV. O acesso é liberado pelo responsável, com uma chave para cada pessoa.</p>
       ${MAPA_COMPARTILHADO ? '<p><a class="btn prim" href="#mapa">Ver mapeamento de processos</a></p>' : ''}
-      <details ${MAPA_COMPARTILHADO ? '' : 'open'} style="margin-top:18px;text-align:left"><summary class="muted">Sou o responsável pelo app</summary>
-        <p class="muted">Informe a chave de acesso (usuário, repositório de dados e token do GitHub) para liberar o app neste aparelho.</p>
+      <details ${MAPA_COMPARTILHADO ? '' : 'open'} style="margin-top:18px;text-align:left"><summary class="muted">Tenho a chave de acesso</summary>
+        <p class="muted">Informe o usuário, o repositório de dados e a chave (token do GitHub) que o responsável passou para liberar o app neste aparelho. Quem recebeu acesso para ver escolhe o perfil "Somente visualização".</p>
         <button class="btn" onclick="A.configNuvem()">Liberar acesso neste aparelho</button></details>
     </div>`;
   }
@@ -945,7 +971,7 @@ PAGINAS.engenharia = {
     // garante uma caixa para cada peça da embarcação
     let criou = false;
     PECAS.forEach(p => { if (!S.docs.some(dc => norm(dc.peca) === norm(p))) { S.docs.push({ id: uid(), peca: p, arquivo: '', autor: '', revisao: '', data: '' }); criou = true; } });
-    if (criou) salvar();
+    if (criou && !leitura()) salvar();
     const ordem = p => { const i = PECAS.findIndex(x => norm(x) === norm(p)); return i < 0 ? 99 : i; };
     const docs = S.docs.slice().sort((a, b) => ordem(a.peca) - ordem(b.peca));
     const faltas = dc => {
@@ -1023,7 +1049,7 @@ const MACROS_PADRAO = [
 ];
 const novoMacro = ([codigo, molde, processo, efetivo]) => ({ id: uid(), codigo, molde, processo, efetivo });
 function macros() {
-  if (!S.macros) { S.macros = { data: hoje(), autor: S.config.assinatura || S.responsaveis[0] || '', versao: 2, itens: MACROS_PADRAO.map(novoMacro) }; salvar(); }
+  if (!S.macros) { S.macros = { data: hoje(), autor: S.config.assinatura || S.responsaveis[0] || '', versao: 2, itens: MACROS_PADRAO.map(novoMacro) }; if (!leitura()) salvar(); }
   if ((S.macros.versao || 1) < 2) { // completa com os moldes que faltavam, sem mexer no que já foi editado
     const tem = new Set(S.macros.itens.map(m => norm(m.codigo)));
     MACROS_PADRAO.filter(p => !tem.has(norm(p[0]))).forEach(p => S.macros.itens.push(novoMacro(p)));
@@ -1627,6 +1653,7 @@ const A = window.A = {
   // envia um plano de laminação (PDF) deste aparelho para a nuvem e liga na caixa da peça
   enviarPlano(id) {
     if (!nuvemCfg()) return toast('Para enviar PDFs, configure a nuvem na tela inicial (Usar em vários computadores).');
+    if (leitura()) return toast('Acesso somente para visualização');
     const dc = id ? S.docs.find(x => x.id === id) : null;
     const pecas = [...new Set([...PECAS, ...S.docs.map(x => x.peca)])];
     abrirModal(`<h3>Enviar plano de laminação</h3>
@@ -1657,7 +1684,7 @@ const A = window.A = {
   },
   // remove da nuvem um PDF enviado errado e solta as caixas que apontavam para ele
   async removerPlano(caminho) {
-    const c = nuvemCfg(); if (!c) return;
+    const c = nuvemCfg(); if (!c) return; if (leitura()) return toast('Acesso somente para visualização');
     const caixas = S.docs.filter(x => x.arquivo === caminho);
     if (!confirm(`Remover da nuvem o PDF "${caminho.split('/').pop()}"?${caixas.length ? `\nA caixa ${caixas.map(x => x.peca).join(', ')} fica sem plano até você enviar o correto.` : ''}\nO arquivo sai do site e do celular. A cópia da pasta do computador da empresa, se existir, não é apagada.`)) return;
     try {
@@ -1745,10 +1772,11 @@ const A = window.A = {
       <div class="linha"><label class="campo"><span>Usuário GitHub</span><input type="text" id="nDono" value="${esc(c.dono)}"></label>
       <label class="campo"><span>Repositório de dados</span><input type="text" id="nRepo" value="${esc(c.repo)}"></label></div>
       <label class="campo"><span>Token</span><input type="password" id="nTok" value="${esc(c.token)}" autocomplete="off"></label>
+      <label class="campo"><span>Perfil deste aparelho</span><select id="nPerfil"><option value="">Acesso completo (responsável)</option><option value="leitura" ${c.leitura ? 'selected' : ''}>Somente visualização (vê todas as abas, não altera nada)</option></select></label>
       <div class="rodape-acoes"><button class="btn" onclick="fecharModal()">Cancelar</button>${nuvemCfg() ? '<button class="btn verm" onclick="A._semNuvem()">Desligar</button>' : ''}<button class="btn prim" onclick="A._salvaNuvem()">Testar e salvar</button></div>`);
   },
   async _salvaNuvem() {
-    const c = { dono: val('nDono'), repo: val('nRepo'), token: val('nTok') };
+    const c = { dono: val('nDono'), repo: val('nRepo'), token: val('nTok'), ...(val('nPerfil') === 'leitura' ? { leitura: true } : {}) };
     if (!c.dono || !c.repo || !c.token) return toast('Preencha os três campos');
     try {
       const r = await fetch(`https://api.github.com/repos/${c.dono}/${c.repo}`, { headers: nuvemHdr(c) });
@@ -1758,6 +1786,7 @@ const A = window.A = {
       localStorage.setItem('euronav-nuvem', JSON.stringify(c));
       nuvemSha = await nuvemSha_(c);
       const n = await nuvemLer(c);
+      if (c.leitura && !servidorOk) { if (!n.versao) throw new Error('a nuvem ainda não tem dados'); S = n; baseLeitura = JSON.stringify(n); salvarLocal(); nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render(); toast('Acesso de visualização liberado neste aparelho'); return; }
       if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > (S.atualizadoEm || ''))) { S = n; nuvemVisto = n.atualizadoEm; salvarLocal(); toast('Dados da nuvem carregados'); }
       else { S.atualizadoEm = new Date().toISOString(); salvarLocal(); enviarServidor(); await nuvemGravar(c); toast('Dados deste aparelho enviados para a nuvem'); } // carimbo novo: passa a ser a cópia mais recente nos outros aparelhos
       nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render();
