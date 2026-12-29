@@ -21,9 +21,22 @@ const fimDeSemana = s => [0, 6].includes(dow(s));
 const fmt = s => s ? s.split('-').reverse().join('/') : '-';
 const fmtCurto = s => s ? `${s.slice(8)}/${s.slice(5, 7)}` : '';
 const segunda = s => { const g = dow(s); return addDias(s, g === 0 ? -6 : 1 - g); };
-const diaUtilAnterior = s => { let d = addDias(s, -1); while (fimDeSemana(d)) d = addDias(d, -1); return d; };
+// feriados nacionais (fixos + móveis pela Páscoa) e os locais cadastrados no app (S.config.feriados)
+function pascoa(y) { const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), mes = Math.floor((h + l - 7 * m + 114) / 31), dia = ((h + l - 7 * m + 114) % 31) + 1; return iso(new Date(y, mes - 1, dia)); }
+const _feriadosAno = {};
+function feriadosNacionais(y) {
+  if (_feriadosAno[y]) return _feriadosAno[y];
+  const p = pascoa(y), f = (md, nome) => [y + '-' + md, nome];
+  return _feriadosAno[y] = [f('01-01', 'Confraternização Universal'), [addDias(p, -48), 'Carnaval'], [addDias(p, -47), 'Carnaval'], [addDias(p, -2), 'Sexta-feira Santa'], f('04-21', 'Tiradentes'), f('05-01', 'Dia do Trabalho'), [addDias(p, 60), 'Corpus Christi'],
+    f('09-07', 'Independência'), f('10-12', 'Nossa Senhora Aparecida'), f('11-02', 'Finados'), f('11-15', 'Proclamação da República'), f('11-20', 'Consciência Negra'), f('12-25', 'Natal')].sort((a, b) => a[0].localeCompare(b[0]));
+}
+const feriadosLocais = () => (typeof S !== 'undefined' && S && S.config && S.config.feriados) || [];
+const nomeFeriado = s => { const n = feriadosNacionais(+s.slice(0, 4)).find(x => x[0] === s); if (n) return n[1]; const l = feriadosLocais().find(x => x.data === s); return l ? (l.nome || 'Feriado') : ''; };
+const ehFeriado = s => !!nomeFeriado(s);
+const diaUtil = s => !fimDeSemana(s) && !ehFeriado(s);
+const diaUtilAnterior = s => { let d = addDias(s, -1); while (!diaUtil(d)) d = addDias(d, -1); return d; };
 const diasEntre = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
-const diasUteis = (a, b) => { let n = 0; for (let d = a; d <= b; d = addDias(d, 1)) if (!fimDeSemana(d)) n++; return n; };
+const diasUteis = (a, b) => { let n = 0; for (let d = a; d <= b; d = addDias(d, 1)) if (diaUtil(d)) n++; return n; };
 const NOMES_DIA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 const MESES = ['JANEIRO', 'FEVEREIRO', 'MARÇO', 'ABRIL', 'MAIO', 'JUNHO', 'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO'];
 const codigoRDO = d => `RDO-EN${d.slice(8)}${d.slice(5, 7)}${d.slice(2, 4)}`;
@@ -445,13 +458,23 @@ function novoRdo(d) {
 const rascunhos = {}; // RDO montado na tela mas ainda não salvo
 const rdoRascunho = d => S.rdos[d] || rascunhos[d] || (rascunhos[d] = novoRdo(d));
 const rdoAtual = d => S.rdos[d] || (S.rdos[d] = rdoRascunho(d));
+// feriados que ficam fora dos dias úteis: nacionais (automáticos) + locais (cadastrados aqui)
+function htmlFeriados(d) {
+  const y = +d.slice(0, 4), loc = feriadosLocais().slice().sort((a, b) => a.data.localeCompare(b.data));
+  return `<details class="secao" ${window._ferAberto ? 'open' : ''}><summary>Feriados descontados dos dias úteis · ${y}${ehFeriado(d) ? `  <span class="alerta">hoje: ${esc(nomeFeriado(d))}</span>` : ''}</summary>
+    <p class="muted">Nacionais (automáticos): ${feriadosNacionais(y).map(([dt, n]) => fmtCurto(dt) + ' ' + n).join(' · ')}</p>
+    <p class="muted" style="margin-bottom:6px">Feriados estaduais, municipais ou recessos da fábrica:</p>
+    ${loc.length ? `<table class="tab">${loc.map(x => `<tr><td>${fmt(x.data)}</td><td>${esc(x.nome || '')}</td><td><button class="x" onclick="A.feriadoDel('${x.data}')">×</button></td></tr>`).join('')}</table>` : '<p class="muted">Nenhum cadastrado.</p>'}
+    <div class="linha" style="margin-top:8px"><input type="date" id="ferData" class="fixo" style="width:auto"><input type="text" id="ferNome" placeholder="Nome do feriado"><button class="btn peq prim fixo" onclick="A.feriadoNovo()">+ Feriado</button></div>
+  </details>`;
+}
 // dias efetivos = dias com trabalho: RDOs anteriores em que a atividade aparece sem estar parada + o dia atual se não ficou parada
 function diasEfetivos(a, d) {
   const ini = a.inicio || d;
   const antes = Object.values(S.rdos).filter(r => r.data >= ini && r.data < d && r.atividades.some(x => norm(x.texto) === norm(a.texto) && !x.parada)).length;
   return antes + (a.parada ? 0 : 1);
 }
-// dias totais = dias úteis (segunda a sexta) desde o início da atividade até a conclusão ou a data do RDO
+// dias totais = dias úteis (segunda a sexta, sem feriados) desde o início da atividade até a conclusão ou a data do RDO
 const diasTotais = (a, d) => a.inicio ? diasUteis(a.inicio, a.fim || d) : '';
 function equipeDoDia(d) {
   const hd = S.horarios[d] || {};
@@ -524,6 +547,8 @@ PAGINAS.rdo = {
           </div>
         </div>`).join('')}
     </div>
+
+    ${htmlFeriados(d)}
 
     <div class="secao"><h2>Imagens <span class="acoes"><label class="btn peq prim">+ Foto / arquivo<input type="file" accept="image/*" multiple hidden onchange="A.rdoFotos('${d}',this.files)"></label></span></h2>
       <div class="fotos">${r.imagens.map((im, i) => `<div class="foto"><img src="${im}"><button class="x" onclick="A.rdoDelFoto('${d}',${i})">×</button></div>`).join('') || '<p class="muted">Sem imagens. O modelo do RDO comporta 6 no anexo.</p>'}</div>
@@ -1344,6 +1369,9 @@ const A = window.A = {
     if (k === 'fim' && t) { if (v) { t.status = 'Concluída'; t.concluidaEm = v; } else if (t.status === 'Concluída') { t.status = 'Em andamento'; delete t.concluidaEm; } salvar(); }
     if (k !== 'texto') render();
   },
+  feriadoNovo() { const data = val('ferData'); if (!data) return toast('Escolha a data do feriado'); const l = S.config.feriados = S.config.feriados || []; if (l.some(x => x.data === data)) return toast('Essa data já está cadastrada');
+    l.push({ data, nome: val('ferNome') }); window._ferAberto = true; salvar(); render(); },
+  feriadoDel(data) { window._ferAberto = true; S.config.feriados = feriadosLocais().filter(x => x.data !== data); salvar(); render(); },
   rdoDelAtiv(d, id) { const r = rdoAtual(d); r.atividades = r.atividades.filter(a => a.id !== id); salvar(); render(); },
   rdoPuxar(d) {
     const r = rdoAtual(d), novo = novoRdo(d); let n = 0;
