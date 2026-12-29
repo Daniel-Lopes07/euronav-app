@@ -445,8 +445,14 @@ function novoRdo(d) {
 const rascunhos = {}; // RDO montado na tela mas ainda não salvo
 const rdoRascunho = d => S.rdos[d] || rascunhos[d] || (rascunhos[d] = novoRdo(d));
 const rdoAtual = d => S.rdos[d] || (S.rdos[d] = rdoRascunho(d));
-// dias efetivos = nº de RDOs em que a atividade aparece até a data
-function diasEfetivos(texto, ini, d) { return Object.values(S.rdos).filter(r => r.data >= (ini || d) && r.data <= d && r.atividades.some(a => norm(a.texto) === norm(texto))).length || 1; }
+// dias efetivos = dias com trabalho: RDOs anteriores em que a atividade aparece sem estar parada + o dia atual se não ficou parada
+function diasEfetivos(a, d) {
+  const ini = a.inicio || d;
+  const antes = Object.values(S.rdos).filter(r => r.data >= ini && r.data < d && r.atividades.some(x => norm(x.texto) === norm(a.texto) && !x.parada)).length;
+  return antes + (a.parada ? 0 : 1);
+}
+// dias totais = dias úteis (segunda a sexta) desde o início da atividade até a conclusão ou a data do RDO
+const diasTotais = (a, d) => a.inicio ? diasUteis(a.inicio, a.fim || d) : '';
 function equipeDoDia(d) {
   const hd = S.horarios[d] || {};
   return FUNCOES.map(f => {
@@ -512,8 +518,9 @@ PAGINAS.rdo = {
           <button class="x" onclick="A.rdoDelAtiv('${d}','${a.id}')">×</button>
           <div class="t-meta">
             <label><span class="rot">Início</span><input type="date" value="${a.inicio || ''}" style="width:auto" onchange="A.rdoAtiv('${d}','${a.id}','inicio',this.value)"></label>
+            <button class="btn peq ${a.parada ? 'verm' : ''}" title="Marque se a atividade ficou parada neste dia" onclick="A.rdoAtiv('${d}','${a.id}','parada',${a.parada ? 'false' : 'true'})">${a.parada ? '⏸ Parada hoje' : '▶ Realizada hoje'}</button>
             <label><input type="checkbox" ${a.fim ? 'checked' : ''} onchange="A.rdoAtiv('${d}','${a.id}','fim',this.checked?'${d}':'')"> Concluída hoje</label>
-            <span class="muted">Decorrido: ${a.inicio ? diasEntre(a.inicio, a.fim || d) + 1 : '-'} d · efetivo: ${diasEfetivos(a.texto, a.inicio, d)} d</span>
+            <span class="muted">Dias totais (úteis): ${a.inicio ? diasTotais(a, d) : '-'} · efetivos: ${diasEfetivos(a, d)}</span>
           </div>
         </div>`).join('')}
     </div>
@@ -1788,8 +1795,8 @@ function linhasTexto(t, n) { const l = String(t || '').split(/\r?\n/).map(s => s
 function dadosRDO(d) {
   const r = rdoAtual(d);
   const atividades = r.atividades.filter(a => a.texto).map(a => ({
-    texto: a.texto, inicio: a.inicio, fim: a.fim,
-    dec: a.inicio ? diasEntre(a.inicio, a.fim || d) + 1 : '', eftv: diasEfetivos(a.texto, a.inicio, d),
+    texto: a.texto + (a.parada ? ' (parada)' : ''), inicio: a.inicio, fim: a.fim, parada: !!a.parada,
+    dec: diasTotais(a, d), eftv: diasEfetivos(a, d),
   }));
   return { r, codigo: codigoRDO(d), atividades, ocorr: [...linhasTexto(r.ocorrencias), ...(faltasDoDia(d).length ? ['Falta: ' + faltasDoDia(d).join('; ')] : [])], desc: linhasTexto(r.descricao), equipe: equipeDoDia(d), mats: (r.materiais || []).filter(m => m.desc) };
 }
