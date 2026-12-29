@@ -881,7 +881,9 @@ async function listarLam() {
     if (r.ok) lamNuvem = (await r.json()).tree.filter(x => x.type === 'blob' && /^laminacao\/.+\.pdf$/i.test(x.path)).map(x => x.path.slice(10));
   } catch { }
   // fora da empresa, a lista vem da nuvem
-  if (!arquivosLam.length) arquivosLam = lamNuvem.map(p => ({ pasta: p.includes('/') ? p.split('/').slice(-2)[0] : '', nome: p.split('/').pop(), caminho: p, modificado: '', soNuvem: true }));
+  // fora da empresa a lista vem da nuvem; na empresa entram também os PDFs enviados pelo site
+  const doNuvem = p => ({ pasta: p.includes('/') ? p.split('/').slice(-2)[0] : '', nome: p.split('/').pop(), caminho: p, modificado: '', soNuvem: true });
+  arquivosLam = [...arquivosLam, ...lamNuvem.filter(p => !arquivosLam.some(a => a.caminho === p)).map(doNuvem)];
   return arquivosLam;
 }
 const urlNuvemArq = (c, caminho) => `https://api.github.com/repos/${c.dono}/${c.repo}/contents/laminacao/${caminho.split('/').map(encodeURIComponent).join('/')}`;
@@ -925,7 +927,7 @@ PAGINAS.engenharia = {
     <div class="secao"><h2>Pendências de documentação <span class="muted">${pend.length} de ${docs.length} peças</span></h2>
       ${pend.length ? `<table class="tab"><tr><th>Peça</th><th>O que falta</th></tr>${pend.map(dc => `<tr style="cursor:pointer" onclick="A.editarDoc('${dc.id}')"><td><b>${esc(dc.peca)}</b></td><td class="alerta" style="font-weight:500">${faltas(dc).join(', ')}</td></tr>`).join('')}</table>` : '<p class="ok">Todos os planos estão completos.</p>'}
     </div>
-    <div class="secao"><h2>Planos de laminação por peça <span class="acoes"><button class="btn peq" onclick="A.editarDoc('')">+ Caixa</button></span></h2>
+    <div class="secao"><h2>Planos de laminação por peça <span class="acoes"><button class="btn peq prim" onclick="A.enviarPlano('')">Enviar plano (PDF)</button><button class="btn peq" onclick="A.editarDoc('')">+ Caixa</button></span></h2>
       <div class="docs">${docs.map(dc => {
         const f = info(dc.arquivo), fl = faltas(dc);
         return `<div class="doc" onclick="A.abrirDoc('${dc.id}')" style="${fl.length ? 'border-left:3px solid var(--vermelho)' : 'border-left:3px solid var(--verde)'}">
@@ -934,7 +936,7 @@ PAGINAS.engenharia = {
           ${dc.arquivo ? `<span class="muted" style="font-size:12px">${esc(dc.arquivo.split('/').pop())}</span>` : ''}
           ${!f && dc.arquivo && !dc.link ? '<span class="semarq">PDF só no computador da empresa (envie para a nuvem)</span>' : ''}
           ${fl.length ? `<span class="semarq" style="color:var(--vermelho)">Falta: ${fl.join(', ')}</span>` : '<span class="ok" style="font-size:12px">Completo</span>'}
-          <button class="btn peq" onclick="event.stopPropagation();A.editarDoc('${dc.id}')">Editar legenda</button>
+          <span class="linha" style="gap:6px"><button class="btn peq fixo" onclick="event.stopPropagation();A.editarDoc('${dc.id}')">Editar legenda</button><button class="btn peq fixo" onclick="event.stopPropagation();A.enviarPlano('${dc.id}')">Enviar PDF</button></span>
         </div>`; }).join('')}</div>
     </div>
 
@@ -1585,6 +1587,37 @@ const A = window.A = {
     }
     if (ok === falta.length) toast(`${ok} PDF(s) enviados: já abrem no site e no celular`);
     render();
+  },
+  // envia um plano de laminação (PDF) deste aparelho para a nuvem e liga na caixa da peça
+  enviarPlano(id) {
+    if (!nuvemCfg()) return toast('Para enviar PDFs, configure a nuvem na tela inicial (Usar em vários computadores).');
+    const dc = id ? S.docs.find(x => x.id === id) : null;
+    const pecas = [...new Set([...PECAS, ...S.docs.map(x => x.peca)])];
+    abrirModal(`<h3>Enviar plano de laminação</h3>
+      <label class="campo"><span>Peça</span><select id="mPpeca">${pecas.map(p => `<option ${dc && norm(dc.peca) === norm(p) ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></label>
+      <label class="campo"><span>Arquivo PDF</span><input type="file" id="mParq" accept="application/pdf,.pdf"></label>
+      <div class="linha"><label class="campo"><span>Revisão</span><input type="text" id="mPrev" placeholder="ex.: REV1"></label><label class="campo"><span>Autor</span><input type="text" id="mPautor" value="${esc(dc ? dc.autor : '')}"></label><label class="campo"><span>Data da revisão</span><input type="date" id="mPdata" value="${hoje()}"></label></div>
+      <p class="muted">O PDF fica guardado na nuvem (repositório de dados privado) e passa a abrir no site, no celular e no computador da empresa. A caixa da peça passa a apontar para este arquivo.</p>
+      <div class="rodape-acoes"><button class="btn" onclick="fecharModal()">Cancelar</button><button class="btn prim" id="mPenviar" onclick="A._enviarPlano()">Enviar</button></div>`);
+  },
+  async _enviarPlano() {
+    const c = nuvemCfg(), file = $('#mParq').files[0], peca = val('mPpeca');
+    if (!file) return toast('Escolha o arquivo PDF');
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') return toast('O arquivo precisa ser PDF');
+    if (file.size > 40 * 1024 * 1024) return toast('PDF grande demais (máximo 40 MB)');
+    const bt = $('#mPenviar'); bt.disabled = true; bt.textContent = 'Enviando…';
+    const pasta = norm(peca).toUpperCase().replace(/[^A-Z0-9 -]/g, '').trim() || 'OUTROS';
+    const caminho = pasta + '/' + file.name.replace(/[\\/:*?"<>|#%]/g, '_');
+    try {
+      const url = urlNuvemArq(c, caminho);
+      let sha; const g = await fetch(url + '?t=' + Date.now(), { headers: nuvemHdr(c), cache: 'no-store' }); if (g.ok) sha = (await g.json()).sha;
+      const r = await fetch(url, { method: 'PUT', headers: nuvemHdr(c), body: JSON.stringify({ message: 'Plano de laminação: ' + file.name, content: base64Bytes(await file.arrayBuffer()), ...(sha ? { sha } : {}) }) });
+      if (!r.ok) throw new Error('GitHub ' + r.status);
+    } catch (e) { bt.disabled = false; bt.textContent = 'Enviar'; return toast('Não enviou: ' + e.message); }
+    let dc = S.docs.find(x => norm(x.peca) === norm(peca));
+    if (!dc) { dc = { id: uid(), peca, arquivo: '', autor: '', revisao: '', data: '' }; S.docs.push(dc); }
+    Object.assign(dc, { arquivo: caminho, revisao: val('mPrev') || dc.revisao, autor: val('mPautor') || dc.autor, data: val('mPdata') || dc.data });
+    arquivosLam = null; salvar(); fecharModal(); toast('Plano enviado: ' + file.name); render();
   },
   async editarDoc(id) {
     const dc = id ? S.docs.find(x => x.id === id) : { peca: '', arquivo: '', autor: '', revisao: '', data: '' };
