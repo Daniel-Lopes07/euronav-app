@@ -936,14 +936,15 @@ PAGINAS.engenharia = {
           ${dc.arquivo ? `<span class="muted" style="font-size:12px">${esc(dc.arquivo.split('/').pop())}</span>` : ''}
           ${!f && dc.arquivo && !dc.link ? '<span class="semarq">PDF só no computador da empresa (envie para a nuvem)</span>' : ''}
           ${fl.length ? `<span class="semarq" style="color:var(--vermelho)">Falta: ${fl.join(', ')}</span>` : '<span class="ok" style="font-size:12px">Completo</span>'}
-          <span class="linha" style="gap:6px"><button class="btn peq fixo" onclick="event.stopPropagation();A.editarDoc('${dc.id}')">Editar legenda</button><button class="btn peq fixo" onclick="event.stopPropagation();A.enviarPlano('${dc.id}')">Enviar PDF</button></span>
+          <span class="linha" style="gap:6px"><button class="btn peq fixo" onclick="event.stopPropagation();A.editarDoc('${dc.id}')">Editar legenda</button><button class="btn peq fixo" onclick="event.stopPropagation();A.enviarPlano('${dc.id}')">Enviar PDF</button>${dc.arquivo && nuvemCfg() && (lamNuvem || []).includes(dc.arquivo) ? `<button class="btn peq verm fixo" onclick="event.stopPropagation();A.removerPlano(decodeURIComponent('${encodeURIComponent(dc.arquivo)}'))">Remover PDF</button>` : ''}</span>
         </div>`; }).join('')}</div>
     </div>
 
     <div class="secao"><h2>Todos os PDFs de laminação <span class="muted">${arqs.length}</span>
       ${servidorOk && nuvemCfg() && arqs.some(a => !lamNuvem.includes(a.caminho)) ? `<span class="acoes"><button class="btn peq prim" onclick="A.enviarLam()">Enviar PDFs para a nuvem (${arqs.filter(a => !lamNuvem.includes(a.caminho)).length})</button></span>` : ''}</h2>
-      ${arqs.length ? `<table class="tab"><tr><th>Pasta</th><th>Arquivo</th><th>Data</th><th>Nuvem</th></tr>${arqs.map(a => `<tr style="cursor:pointer" onclick="abrirPdfLam(decodeURIComponent('${encodeURIComponent(a.caminho)}'))">
-        <td>${esc(a.pasta)}</td><td><b>${esc(a.nome)}</b></td><td>${a.modificado ? fmt(a.modificado) : ''}</td><td>${lamNuvem.includes(a.caminho) ? '<span class="ok">✓</span>' : nuvemCfg() ? '<span class="muted">não enviado</span>' : '<span class="muted">—</span>'}</td></tr>`).join('')}</table>`
+      ${arqs.length ? `<table class="tab"><tr><th>Pasta</th><th>Arquivo</th><th>Data</th><th>Nuvem</th><th></th></tr>${arqs.map(a => `<tr style="cursor:pointer" onclick="abrirPdfLam(decodeURIComponent('${encodeURIComponent(a.caminho)}'))">
+        <td>${esc(a.pasta)}</td><td><b>${esc(a.nome)}</b></td><td>${a.modificado ? fmt(a.modificado) : ''}</td><td>${lamNuvem.includes(a.caminho) ? '<span class="ok">✓</span>' : nuvemCfg() ? '<span class="muted">não enviado</span>' : '<span class="muted">—</span>'}</td>
+        <td>${nuvemCfg() && lamNuvem.includes(a.caminho) ? `<button class="x" title="Remover este PDF da nuvem" onclick="event.stopPropagation();A.removerPlano(decodeURIComponent('${encodeURIComponent(a.caminho)}'))">×</button>` : ''}</td></tr>`).join('')}</table>`
         : `<p class="muted">${nuvemCfg() ? 'Nenhum PDF na nuvem ainda. No computador da empresa, abra esta página e toque em "Enviar PDFs para a nuvem".' : 'Abra pelo INICIAR APP.bat no computador da empresa, ou configure a nuvem na tela inicial.'}</p>`}
       ${servidorOk && !nuvemCfg() ? '<p class="muted">Para abrir estes PDFs no site e no celular, configure a nuvem na tela inicial (Usar em vários computadores) e envie os PDFs.</p>' : ''}
     </div>
@@ -1618,6 +1619,20 @@ const A = window.A = {
     if (!dc) { dc = { id: uid(), peca, arquivo: '', autor: '', revisao: '', data: '' }; S.docs.push(dc); }
     Object.assign(dc, { arquivo: caminho, revisao: val('mPrev') || dc.revisao, autor: val('mPautor') || dc.autor, data: val('mPdata') || dc.data });
     arquivosLam = null; salvar(); fecharModal(); toast('Plano enviado: ' + file.name); render();
+  },
+  // remove da nuvem um PDF enviado errado e solta as caixas que apontavam para ele
+  async removerPlano(caminho) {
+    const c = nuvemCfg(); if (!c) return;
+    const caixas = S.docs.filter(x => x.arquivo === caminho);
+    if (!confirm(`Remover da nuvem o PDF "${caminho.split('/').pop()}"?${caixas.length ? `\nA caixa ${caixas.map(x => x.peca).join(', ')} fica sem plano até você enviar o correto.` : ''}\nO arquivo sai do site e do celular. A cópia da pasta do computador da empresa, se existir, não é apagada.`)) return;
+    try {
+      const url = urlNuvemArq(c, caminho);
+      const g = await fetch(url + '?t=' + Date.now(), { headers: nuvemHdr(c), cache: 'no-store' }); if (!g.ok) throw new Error('GitHub ' + g.status);
+      const r = await fetch(url, { method: 'DELETE', headers: nuvemHdr(c), body: JSON.stringify({ message: 'Plano de laminação removido: ' + caminho.split('/').pop(), sha: (await g.json()).sha }) });
+      if (!r.ok) throw new Error('GitHub ' + r.status);
+    } catch (e) { return toast('Não removeu: ' + e.message); }
+    caixas.forEach(x => { x.arquivo = ''; x.revisao = ''; x.data = ''; });
+    arquivosLam = null; if (caixas.length) salvar(); toast('PDF removido da nuvem'); render();
   },
   async editarDoc(id) {
     const dc = id ? S.docs.find(x => x.id === id) : { peca: '', arquivo: '', autor: '', revisao: '', data: '' };
