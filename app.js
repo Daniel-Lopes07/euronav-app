@@ -123,6 +123,19 @@ let nuvemVisto = null;
 
 // ---- nuvem: arquivo db.json num repositório PRIVADO do GitHub (o token fica só neste aparelho) ----
 const nuvemCfg = () => { try { return JSON.parse(localStorage.getItem('euronav-nuvem') || 'null'); } catch { return null; } };
+// no site (usuario.github.io) o dono do repositório de dados sai do próprio endereço: a pessoa só cola a chave
+const REPO_DADOS_PADRAO = 'euronav-dados';
+const donoDoSite = () => /\.github\.io$/i.test(location.hostname) ? location.hostname.split('.')[0] : '';
+// descobre se a chave pode gravar no repositório de dados sem mudar nada nele: cria um blob solto (sem commit,
+// sempre o mesmo conteúdo, não aparece em lugar nenhum). Chave só de leitura recebe 403/404.
+async function chavePodeGravar(c) {
+  const r = await fetch(`https://api.github.com/repos/${c.dono}/${c.repo}/git/blobs`, { method: 'POST', headers: nuvemHdr(c), body: JSON.stringify({ content: 'euronav', encoding: 'utf-8' }) });
+  if (r.ok || r.status === 422) return true; // 422 = passou da permissão e só recusou o conteúdo
+  const msg = await r.text().catch(() => '');
+  if (r.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(msg)) throw new Error('limite de uso do GitHub, tente de novo em alguns minutos');
+  if (r.status === 403 || r.status === 404) return false;
+  throw new Error('não consegui verificar a chave (GitHub ' + r.status + ')');
+}
 // perfil somente visualização: chave do GitHub só de leitura; vê todas as abas e não grava nada (no computador da empresa vale sempre o acesso completo)
 const leitura = () => !!(nuvemCfg() || {}).leitura && !servidorOk;
 let baseLeitura = null, revertendo = false, avisoLeitura = 0, ultimoRevert = 0;
@@ -403,7 +416,7 @@ PAGINAS.bloqueado = {
       <p class="muted">Este aplicativo é de uso interno da EURONAV. O acesso é liberado pelo responsável, com uma chave para cada pessoa.</p>
       ${MAPA_COMPARTILHADO ? '<p><a class="btn prim" href="#mapa">Ver mapeamento de processos</a></p>' : ''}
       <details ${MAPA_COMPARTILHADO ? '' : 'open'} style="margin-top:18px;text-align:left"><summary class="muted">Tenho a chave de acesso</summary>
-        <p class="muted">Informe o usuário, o repositório de dados e a chave (token do GitHub) que o responsável passou para liberar o app neste aparelho. Quem recebeu acesso para ver escolhe o perfil "Somente visualização".</p>
+        <p class="muted">Cole a chave que o responsável passou. Não precisa de conta no GitHub: o site identifica sozinho se a chave é para editar ou só para ver.</p>
         <button class="btn" onclick="A.configNuvem()">Liberar acesso neste aparelho</button></details>
     </div>`;
   }
@@ -1761,33 +1774,33 @@ const A = window.A = {
 
   // ---- nuvem ----
   configNuvem() {
-    const c = nuvemCfg() || { dono: '', repo: 'euronav-dados', token: '' };
-    abrirModal(`<h3>Usar em vários computadores e no celular</h3>
-      <p class="muted">Os dados ficam no arquivo <b>db.json</b> de um repositório <b>privado</b> do seu GitHub. Cada aparelho precisa desta configuração uma vez. O token fica guardado só neste aparelho.</p>
-      <ol class="muted" style="padding-left:18px">
-        <li>No GitHub, crie um repositório privado (ex.: <b>euronav-dados</b>).</li>
-        <li>Em Settings › Developer settings › Fine-grained tokens, gere um token só para esse repositório, com permissão <b>Contents: Read and write</b>.</li>
-        <li>Cole aqui o usuário, o nome do repositório e o token.</li>
-      </ol>
-      <div class="linha"><label class="campo"><span>Usuário GitHub</span><input type="text" id="nDono" value="${esc(c.dono)}"></label>
-      <label class="campo"><span>Repositório de dados</span><input type="text" id="nRepo" value="${esc(c.repo)}"></label></div>
-      <label class="campo"><span>Token</span><input type="password" id="nTok" value="${esc(c.token)}" autocomplete="off"></label>
-      <label class="campo"><span>Perfil deste aparelho</span><select id="nPerfil"><option value="">Acesso completo (responsável)</option><option value="leitura" ${c.leitura ? 'selected' : ''}>Somente visualização (vê todas as abas, não altera nada)</option></select></label>
+    const atual = nuvemCfg(), c = { dono: (atual && atual.dono) || donoDoSite(), repo: (atual && atual.repo) || REPO_DADOS_PADRAO, token: (atual && atual.token) || '' };
+    abrirModal(`<h3>Chave de acesso</h3>
+      <p class="muted">Cole a chave que o responsável passou. O site identifica sozinho o perfil: <b>acesso completo</b> se a chave pode editar, ou <b>somente visualização</b> se ela só lê. A chave fica guardada só neste aparelho.</p>
+      ${atual ? `<p class="muted">Perfil deste aparelho agora: <b>${atual.leitura ? 'Somente visualização' : 'Acesso completo'}</b>.</p>` : ''}
+      <label class="campo"><span>Chave de acesso</span><input type="password" id="nTok" value="${esc(c.token)}" autocomplete="off" placeholder="github_pat_…"></label>
+      <details ${c.dono ? '' : 'open'}><summary class="muted">Repositório de dados</summary>
+        <div class="linha"><label class="campo"><span>Usuário GitHub</span><input type="text" id="nDono" value="${esc(c.dono)}"></label>
+        <label class="campo"><span>Repositório de dados</span><input type="text" id="nRepo" value="${esc(c.repo)}"></label></div>
+        <p class="muted">Para o responsável gerar uma chave: no GitHub, Settings › Developer settings › Fine-grained tokens, só para o repositório de dados, com <b>Contents: Read and write</b> (editar) ou <b>Contents: Read-only</b> (só ver). Uma chave para cada pessoa; para tirar o acesso, apague a chave dela.</p>
+      </details>
       <div class="rodape-acoes"><button class="btn" onclick="fecharModal()">Cancelar</button>${nuvemCfg() ? '<button class="btn verm" onclick="A._semNuvem()">Desligar</button>' : ''}<button class="btn prim" onclick="A._salvaNuvem()">Testar e salvar</button></div>`);
   },
   async _salvaNuvem() {
-    const c = { dono: val('nDono'), repo: val('nRepo'), token: val('nTok'), ...(val('nPerfil') === 'leitura' ? { leitura: true } : {}) };
-    if (!c.dono || !c.repo || !c.token) return toast('Preencha os três campos');
+    const c = { dono: val('nDono') || donoDoSite(), repo: val('nRepo') || REPO_DADOS_PADRAO, token: val('nTok') };
+    if (!c.token) return toast('Cole a chave de acesso');
+    if (!c.dono) return toast('Informe o usuário GitHub em "Repositório de dados"');
     try {
       const r = await fetch(`https://api.github.com/repos/${c.dono}/${c.repo}`, { headers: nuvemHdr(c) });
-      if (!r.ok) throw new Error(r.status === 404 ? 'repositório não encontrado ou token sem acesso' : 'GitHub ' + r.status);
+      if (!r.ok) throw new Error(r.status === 404 || r.status === 401 ? 'chave inválida ou sem acesso ao repositório de dados' : 'GitHub ' + r.status);
       const info = await r.json();
       if (!info.private && !confirm('Atenção: esse repositório é PÚBLICO e qualquer pessoa veria os dados. Continuar mesmo assim?')) return;
+      if (!(await chavePodeGravar(c))) c.leitura = true; // perfil sai da própria chave: só leitura → somente visualização
       localStorage.setItem('euronav-nuvem', JSON.stringify(c));
       nuvemSha = await nuvemSha_(c);
       const n = await nuvemLer(c);
-      if (c.leitura && !servidorOk) { if (!n.versao) throw new Error('a nuvem ainda não tem dados'); S = n; baseLeitura = JSON.stringify(n); salvarLocal(); nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render(); toast('Acesso de visualização liberado neste aparelho'); return; }
-      if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > (S.atualizadoEm || ''))) { S = n; nuvemVisto = n.atualizadoEm; salvarLocal(); toast('Dados da nuvem carregados'); }
+      if (c.leitura && !servidorOk) { if (!n.versao) throw new Error('a nuvem ainda não tem dados'); if (volume(S) > 0) try { localStorage.setItem('euronav-db-conflito', JSON.stringify(S)); } catch { } /* dados que já estavam neste aparelho ficam guardados */ S = n; baseLeitura = JSON.stringify(n); salvarLocal(); nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render(); toast('Chave só de leitura: acesso de visualização liberado neste aparelho'); return; }
+      if (n.versao && !vazia(n, S) && (vazia(S, n) || n.atualizadoEm > (S.atualizadoEm || ''))) { S = n; nuvemVisto = n.atualizadoEm; salvarLocal(); toast('Acesso completo: dados da nuvem carregados'); }
       else { S.atualizadoEm = new Date().toISOString(); salvarLocal(); enviarServidor(); await nuvemGravar(c); toast('Dados deste aparelho enviados para a nuvem'); } // carimbo novo: passa a ser a cópia mais recente nos outros aparelhos
       nuvemOk = true; arquivosLam = null; fecharModal(); marcarSync(); render();
     } catch (e) { toast('Não conectou: ' + e.message); }
